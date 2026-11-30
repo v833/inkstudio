@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+apps/server/.env
+apps/server/data/tts-cache/
+apps/server/data/okf/
+apps/server/data/*.db
+apps/server/data/*.db-*
+*.log

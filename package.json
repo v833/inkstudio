@@ -1,0 +1,20 @@
+{
+  "name": "inkstudio",
+  "license": "MIT",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,green \"yarn workspace @whiteboard/server dev\" \"yarn workspace @whiteboard/web dev\"",
+    "dev:server": "yarn workspace @whiteboard/server dev",
+    "dev:web": "yarn workspace @whiteboard/web dev",
+    "build": "yarn workspace @whiteboard/shared build && yarn workspace @whiteboard/server build && yarn workspace @whiteboard/web build",
+    "build:glyphs": "yarn workspace @whiteboard/server build:glyphs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="墨板 InkStudio Logo">
+  <defs>
+    <linearGradient id="bgPaper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fcfaf5" />
+      <stop offset="100%" stop-color="#efe9dc" />
+    </linearGradient>
+    <linearGradient id="nibTeal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#277571" />
+      <stop offset="55%" stop-color="#1f5e5b" />
+      <stop offset="100%" stop-color="#133d3b" />
+    </linearGradient>
+    <linearGradient id="waveInk" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2a2724" />
+      <stop offset="55%" stop-color="#1f5e5b" />
+      <stop offset="100%" stop-color="#2c5a9a" />
+    </linearGradient>
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#1f3533" flood-opacity="0.16" />
+    </filter>
+  </defs>
+
+  <!-- Rounded Studio Tile -->
+  <rect x="10" y="10" width="236" height="236" rx="52" fill="url(#bgPaper)" stroke="#d9d0be" stroke-width="4" />
+
+  <!-- Subtle Studio Dot Grid -->
+  <g fill="#c9bfa9" opacity="0.55">
+    <circle cx="52" cy="56" r="2.2" />
+    <circle cx="88" cy="56" r="2.2" />
+    <circle cx="124" cy="56" r="2.2" />
+    <circle cx="160" cy="56" r="2.2" />
+    <circle cx="52" cy="92" r="2.2" />
+    <circle cx="88" cy="92" r="2.2" />
+    <circle cx="52" cy="128" r="2.2" />
+    <circle cx="204" cy="128" r="2.2" />
+    <circle cx="204" cy="164" r="2.2" />
+    <circle cx="52" cy="200" r="2.2" />
+    <circle cx="160" cy="200" r="2.2" />
+    <circle cx="204" cy="200" r="2.2" />
+  </g>
+
+  <!-- Inner Hairline Frame -->
+  <rect x="24" y="24" width="208" height="208" rx="40" fill="none" stroke="#e5ddcd" stroke-width="1.5" />
+
+  <!-- Fluid Handwriting & Acoustic Wave Ink Stroke -->
+  <path
+    d="M 42 184 C 66 150, 88 152, 108 176 C 128 198, 152 198, 174 170 C 186 155, 200 152, 214 162"
+    fill="none"
+    stroke="url(#waveInk)"
+    stroke-width="10.5"
+    stroke-linecap="round"
+  />
+  <!-- Secondary Accent Trace -->
+  <path
+    d="M 52 198 C 78 178, 102 182, 124 196 C 148 210, 174 205, 204 180"
+    fill="none"
+    stroke="#d27a26"
+    stroke-width="3.5"
+    stroke-linecap="round"
+    stroke-dasharray="10 9"
+    opacity="0.72"
+  />
+
+  <!-- Architect Fountain Nib Emblem -->
+  <g transform="translate(132, 118) rotate(36)" filter="url(#softShadow)">
+    <!-- Nib Body -->
+    <path
+      d="M 0 54 L -32 4 L -24 -52 L 24 -52 L 32 4 Z"
+      fill="url(#nibTeal)"
+      stroke="#102f2e"
+      stroke-width="2.5"
+      stroke-linejoin="round"
+    />
+    <!-- Metallic Shoulder Highlight -->
+    <path
+      d="M -21 -48 L -27 2 L -4 38 L -4 -48 Z"
+      fill="#ffffff"
+      opacity="0.12"
+    />
+    <!-- Nib Collar Band -->
+    <rect x="-26" y="-66" width="52" height="14" rx="4" fill="#2a2724" />
+    <rect x="-22" y="-62" width="44" height="3.5" rx="1.75" fill="#d27a26" opacity="0.9" />
+    <!-- Ink Slit & Breather Hole -->
+    <line x1="0" y1="50" x2="0" y2="-6" stroke="#faf8f3" stroke-width="3.4" stroke-linecap="round" />
+    <circle cx="0" cy="-12" r="7" fill="#faf8f3" />
+    <circle cx="0" cy="-12" r="3" fill="#1f5e5b" />
+  </g>
+
+  <!-- Vermilion Mastery Seal Stamp -->
+  <g transform="translate(182, 46)">
+    <rect x="0" y="0" width="34" height="34" rx="7" fill="#bf4436" />
+    <rect x="3.5" y="3.5" width="27" height="27" rx="4.5" fill="none" stroke="#faf8f3" stroke-width="1.4" opacity="0.82" />
+    <text
+      x="17"
+      y="23.5"
+      text-anchor="middle"
+      font-family="'Noto Serif SC', 'Kaiti SC', 'STKaiti', Georgia, serif"
+      font-size="18"
+      font-weight="700"
+      fill="#faf8f3"
+    >墨</text>
+  </g>
+</svg>
