@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import cors from '@fastify/cors';
+import compress from '@fastify/compress';
 import fastifyStatic from '@fastify/static';
 import { glyphService } from './services/glyphService.js';
 import { TTS_CACHE_DIR } from './services/ttsService.js';
@@ -27,17 +28,23 @@ async function start() {
     bodyLimit: 15 * 1024 * 1024, // 15MB for pasted screenshots & PDFs
   });
   await app.register(cors, { origin: true });
+  // gzip/br for JSON, JS, CSS and SVG payloads (SSE is hijacked and bypasses this)
+  await app.register(compress, { global: true, threshold: 1024 });
 
   await app.register(fastifyStatic, {
     root: TTS_CACHE_DIR,
     prefix: '/static/tts/',
     decorateReply: false,
+    // Filenames are content hashes, so they can be cached forever
+    maxAge: '1y',
+    immutable: true,
   });
 
   await app.register(fastifyStatic, {
     root: DEMO_DIR,
     prefix: '/static/demo/',
     decorateReply: false,
+    maxAge: '1h',
   });
 
   await app.register(whiteboardRoutes);
@@ -45,10 +52,21 @@ async function start() {
   // In production (when apps/web/dist is built), serve the frontend SPA from the same origin
   if (fs.existsSync(WEB_DIST_DIR)) {
     const indexHtmlPath = path.join(WEB_DIST_DIR, 'index.html');
+    // Vite emits content-hashed filenames under /assets/ — safe to cache forever.
+    await app.register(fastifyStatic, {
+      root: path.join(WEB_DIST_DIR, 'assets'),
+      prefix: '/assets/',
+      decorateReply: false,
+      maxAge: '1y',
+      immutable: true,
+    });
+
+    // index.html and other root files must revalidate so new deploys are picked up.
     await app.register(fastifyStatic, {
       root: WEB_DIST_DIR,
       prefix: '/',
       decorateReply: false,
+      maxAge: 0,
     });
 
     app.setNotFoundHandler((req, reply) => {

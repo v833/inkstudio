@@ -287,6 +287,17 @@ export interface SessionRecord {
   updatedAt: number;
 }
 
+/** Lightweight list entry — omits the heavy steps/history/strokes payloads. */
+export interface SessionSummary {
+  id: string;
+  title: string;
+  style: TutorStyle;
+  voiceId: string;
+  stepCount: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export const VOICE_PRESETS = [
   { id: 'zh-CN-XiaoxiaoNeural', label: '晓晓 · 温润女声', lang: 'zh' },
   { id: 'zh-CN-YunxiNeural', label: '云希 · 沉稳男声', lang: 'zh' },

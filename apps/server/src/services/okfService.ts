@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import OpenAI from 'openai';
 import type {
   BoardStep,
   MasteryLevel,
@@ -10,6 +9,7 @@ import type {
   OkfProfile,
   OkfReviewItem,
 } from '@whiteboard/shared';
+import { getLlmApiMode, getLlmClient, getLlmModel } from './llmClient.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const OKF_DIR = path.resolve(__dirname, '../../data/okf');
@@ -19,6 +19,25 @@ const INDEX_PATH = path.join(OKF_DIR, 'index.md');
 const SYNC_CONFIG_PATH = path.join(OKF_DIR, 'sync.json');
 
 const todayStr = () => new Date().toISOString().slice(0, 10);
+
+/**
+ * Write via a temp file + rename so a crash mid-write can never leave a
+ * half-written .md (rename is atomic on the same filesystem).
+ */
+function writeFileAtomic(filePath: string, content: string): void {
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, content, 'utf8');
+  try {
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup failure
+    }
+    throw err;
+  }
+}
 
 function toSlug(input: string): string {
   const clean = input
@@ -230,7 +249,7 @@ class OkfService {
         updatedAt: asString(meta.updated_at, todayStr()),
       };
     } else {
-      fs.writeFileSync(PROFILE_PATH, serializeProfileMd(this.profile), 'utf8');
+      writeFileAtomic(PROFILE_PATH, serializeProfileMd(this.profile));
     }
 
     // Load all concepts/*.md into in-memory graph index
@@ -313,7 +332,7 @@ class OkfService {
       '',
     ];
 
-    fs.writeFileSync(INDEX_PATH, lines.join('\n'), 'utf8');
+    writeFileAtomic(INDEX_PATH, lines.join('\n'));
   }
 
   getSnapshot(): { profile: OkfProfile; concepts: OkfConcept[]; indexMarkdown: string } {
@@ -356,7 +375,7 @@ class OkfService {
       notes: patch.notes !== undefined ? patch.notes : this.profile.notes,
       updatedAt: todayStr(),
     };
-    fs.writeFileSync(PROFILE_PATH, serializeProfileMd(this.profile), 'utf8');
+    writeFileAtomic(PROFILE_PATH, serializeProfileMd(this.profile));
     this.rebuildIndex();
     return this.profile;
   }
@@ -389,7 +408,7 @@ class OkfService {
     };
 
     this.concepts.set(id, merged);
-    fs.writeFileSync(path.join(CONCEPTS_DIR, `${id}.md`), serializeConceptMd(merged), 'utf8');
+    writeFileAtomic(path.join(CONCEPTS_DIR, `${id}.md`), serializeConceptMd(merged));
     this.rebuildIndex();
     return merged;
   }
@@ -400,7 +419,7 @@ class OkfService {
     const concept = this.parseConceptFile(safeId, rawMarkdown);
     concept.id = safeId;
     this.concepts.set(safeId, concept);
-    fs.writeFileSync(path.join(CONCEPTS_DIR, `${safeId}.md`), serializeConceptMd(concept), 'utf8');
+    writeFileAtomic(path.join(CONCEPTS_DIR, `${safeId}.md`), serializeConceptMd(concept));
     this.rebuildIndex();
     return concept;
   }
@@ -705,7 +724,7 @@ class OkfService {
     this.init();
     const cur = this.getSyncConfig();
     const next = { localDir: localDir.trim(), lastSyncedAt: cur.lastSyncedAt };
-    fs.writeFileSync(SYNC_CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+    writeFileAtomic(SYNC_CONFIG_PATH, JSON.stringify(next, null, 2));
     return next;
   }
 
@@ -759,12 +778,12 @@ class OkfService {
     for (const file of bundle) {
       const dest = path.join(resolvedDir, file.path);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, file.content, 'utf8');
+      writeFileAtomic(dest, file.content);
       pushed++;
     }
 
     const syncedAt = new Date().toISOString();
-    fs.writeFileSync(SYNC_CONFIG_PATH, JSON.stringify({ localDir: resolvedDir, lastSyncedAt: syncedAt }, null, 2), 'utf8');
+    writeFileAtomic(SYNC_CONFIG_PATH, JSON.stringify({ localDir: resolvedDir, lastSyncedAt: syncedAt }, null, 2));
     return { dir: resolvedDir, pulled, pushed, syncedAt };
   }
 
@@ -786,15 +805,11 @@ class OkfService {
       .join('\n')
       .slice(0, 1200);
 
-    const apiKey = process.env.LLM_API_KEY?.trim();
-    if (apiKey) {
+    const client = getLlmClient();
+    if (client) {
       try {
-        const client = new OpenAI({
-          apiKey,
-          baseURL: process.env.LLM_BASE_URL || 'https://api.openai.com/v1',
-        });
-        const model = process.env.LLM_MODEL || 'gpt-4o-mini';
-        const apiMode = (process.env.LLM_API_MODE || 'chat').trim().toLowerCase();
+        const model = getLlmModel();
+        const apiMode = getLlmApiMode();
         const existingTitles = this.listConcepts()
           .slice(0, 20)
           .map((c) => `${c.id}:${c.title}`)

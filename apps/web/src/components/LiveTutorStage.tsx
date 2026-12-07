@@ -50,6 +50,7 @@ import {
   type GlyphMap,
   type OkfReviewItem,
   type SessionRecord,
+  type SessionSummary,
   type StreamBoardStepEvent,
   type StreamOkfContextEvent,
   type TutorStyle,
@@ -173,7 +174,7 @@ export function LiveTutorStage({
 
   const readOnly = Boolean(sharedSessionId);
 
-  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState<string>('');
   const [steps, setSteps] = useState<BoardStep[]>([]);
@@ -277,7 +278,7 @@ export function LiveTutorStage({
     }
 
     fetch('/api/sessions')
-      .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionRecord[] }>) : null))
+      .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionSummary[] }>) : null))
       .then((data) => {
         if (data?.sessions) setSessions(data.sessions);
       })
@@ -324,7 +325,9 @@ export function LiveTutorStage({
   useEffect(() => {
     if (muted) return;
     for (const s of steps.slice(cursor, cursor + 3)) {
-      speech.stepVoices(groupStepClauses(s).map((c) => c.say));
+      // stepVoices can reject (e.g. network failure); swallow so it never surfaces
+      // as an unhandled rejection. Failures are retried naturally on actual playback.
+      speech.stepVoices(groupStepClauses(s).map((c) => c.say)).catch(() => void 0);
     }
   }, [muted, speech, steps, cursor]);
 
@@ -357,7 +360,16 @@ export function LiveTutorStage({
         });
         if (res.ok) {
           const { session } = (await res.json()) as { session: SessionRecord };
-          setSessions((prev) => [session, ...prev.filter((s) => s.id !== session.id)].slice(0, 30));
+          const summary: SessionSummary = {
+            id: session.id,
+            title: session.title,
+            style: session.style,
+            voiceId: session.voiceId,
+            stepCount: session.steps.length,
+            createdAt: session.createdAt,
+            updatedAt: session.updatedAt,
+          };
+          setSessions((prev) => [summary, ...prev.filter((s) => s.id !== summary.id)].slice(0, 30));
         }
       } catch {
         // ignore transient save error
@@ -641,16 +653,14 @@ export function LiveTutorStage({
     boardRef.current?.resetViewport();
   }, []);
 
-  const handleOpenSession = useCallback(async (sess: SessionRecord) => {
+  // List entries are summaries only; fetch the full session (steps/history) on open.
+  const handleOpenSession = useCallback(async (sess: SessionSummary) => {
     abortRef.current?.abort();
     setStreaming(false);
     setActiveSessionId(sess.id);
     setSessionTitle(sess.title);
     setStyle(sess.style || 'feynman');
     setVoiceId(sess.voiceId || VOICE_PRESETS[0].id);
-    setSteps(sess.steps);
-    setHistory(sess.history);
-    setUserStrokes(sess.userStrokes ?? []);
     setUserTool(null);
     setQuizAnswers({});
     setErrorMsg(null);
@@ -658,7 +668,24 @@ export function LiveTutorStage({
     setSidebarTab('outline');
     boardRef.current?.resetViewport();
 
-    const loadedNew = await ensureGlyphsForSteps(sess.steps);
+    let full: SessionRecord;
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sess.id)}`);
+      if (!res.ok) throw new Error('课堂不存在或已被删除');
+      const data = (await res.json()) as { session: SessionRecord; glyphs: GlyphMap };
+      full = data.session;
+      registerGlyphs(data.glyphs);
+      setGlyphRev((v) => v + 1);
+    } catch (err) {
+      setErrorMsg((err as Error).message);
+      return;
+    }
+
+    setSteps(full.steps);
+    setHistory(full.history);
+    setUserStrokes(full.userStrokes ?? []);
+
+    const loadedNew = await ensureGlyphsForSteps(full.steps);
     if (loadedNew) setGlyphRev((v) => v + 1);
 
     setCursor(0);
@@ -1802,7 +1829,7 @@ export function LiveTutorStage({
                         <div key={s.id} className={`session-item${s.id === activeSessionId ? ' is-active' : ''}`}>
                           <button type="button" className="session-item-main" onClick={() => handleOpenSession(s)}>
                             <span className="session-item-title">{s.title}</span>
-                            <span className="session-item-meta">{s.steps.length} 步板书</span>
+                            <span className="session-item-meta">{s.stepCount} 步板书</span>
                           </button>
                           <button
                             type="button"

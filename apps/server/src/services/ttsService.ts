@@ -98,9 +98,34 @@ class EdgeTTSProvider implements TTSProvider {
   }
 }
 
+/**
+ * Caps concurrent Edge-TTS websocket connections. The frontend prefetches several
+ * steps ahead, so without a gate we open a burst of connections and get throttled.
+ */
+class Semaphore {
+  private active = 0;
+  private readonly queue: Array<() => void> = [];
+
+  constructor(private readonly limit: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.active >= this.limit) {
+      await new Promise<void>((resolve) => this.queue.push(resolve));
+    }
+    this.active++;
+    try {
+      return await task();
+    } finally {
+      this.active--;
+      this.queue.shift()?.();
+    }
+  }
+}
+
 class TTSService {
   private readonly provider: TTSProvider = new EdgeTTSProvider();
   private readonly inflight = new Map<string, Promise<SpeechResponse>>();
+  private readonly gate = new Semaphore(3);
 
   constructor() {
     fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
@@ -130,7 +155,7 @@ class TTSService {
     if (pending) return pending;
 
     const job = (async (): Promise<SpeechResponse> => {
-      const { audio, words, mime } = await this.provider.synthesize(cleanText, voiceId);
+      const { audio, words, mime } = await this.gate.run(() => this.provider.synthesize(cleanText, voiceId));
       if (audio.length > 0) {
         fs.writeFileSync(mp3File, audio);
         fs.writeFileSync(metaFile, JSON.stringify({ words, mime }), 'utf8');

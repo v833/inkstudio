@@ -1,4 +1,4 @@
-import OpenAI from 'openai';
+import type OpenAI from 'openai';
 import {
   extractStepTextChars,
   resolveStepCollisions,
@@ -12,6 +12,7 @@ import {
   type TutorStyle,
 } from '@whiteboard/shared';
 import { glyphService } from './glyphService.js';
+import { getLlmApiMode, getLlmClient, getLlmModel } from './llmClient.js';
 
 const STYLE_DIRECTIVES: Record<TutorStyle, string> = {
   feynman: `当前教学风格：【费曼通俗版】
@@ -208,9 +209,9 @@ export async function* streamTutorSteps(
   signal: AbortSignal,
   okfPromptBlock = '',
 ): AsyncGenerator<GeneratedStepChunk> {
-  const apiKey = process.env.LLM_API_KEY?.trim();
+  const client = getLlmClient();
 
-  if (!apiKey) {
+  if (!client) {
     const steps = buildMockSteps(req);
     let idx = 0;
     for (const raw of steps) {
@@ -228,12 +229,8 @@ export async function* streamTutorSteps(
     return;
   }
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: process.env.LLM_BASE_URL || 'https://api.openai.com/v1',
-  });
-  const model = process.env.LLM_MODEL || 'gpt-4o-mini';
-  const apiMode = (process.env.LLM_API_MODE || 'chat').trim().toLowerCase();
+  const model = getLlmModel();
+  const apiMode = getLlmApiMode();
   const style: TutorStyle = req.style || 'feynman';
   const fullSystemPrompt = [BASE_SYSTEM_PROMPT, STYLE_DIRECTIVES[style], okfPromptBlock]
     .filter(Boolean)
@@ -369,11 +366,11 @@ const FEYNMAN_SYSTEM_PROMPT = `你现在扮演一位「好奇、聪明但爱刨�
 - 0~59：概念有明显偏差或停留在背名词，未解释“为什么”。`;
 
 export async function evaluateFeynmanTeaching(req: FeynmanEvalRequest): Promise<FeynmanEvalResponse> {
-  const apiKey = process.env.LLM_API_KEY?.trim();
+  const client = getLlmClient();
   const topic = req.topic.trim() || '当前知识点';
   const spoken = req.spokenText.trim();
 
-  if (!apiKey) {
+  if (!client) {
     const score = spoken.length > 50 ? 84 : 68;
     return {
       score,
@@ -384,12 +381,8 @@ export async function evaluateFeynmanTeaching(req: FeynmanEvalRequest): Promise<
     };
   }
 
-  const client = new OpenAI({
-    apiKey,
-    baseURL: process.env.LLM_BASE_URL || 'https://api.openai.com/v1',
-  });
-  const model = process.env.LLM_MODEL || 'gpt-4o-mini';
-  const apiMode = (process.env.LLM_API_MODE || 'chat').trim().toLowerCase();
+  const model = getLlmModel();
+  const apiMode = getLlmApiMode();
 
   const userText = `讲解主题：${topic}\n用户的讲解内容：${spoken || '（用户主要通过白板草图进行表达，请重点看图评价）'}`;
   const historyMsgs = (req.history ?? []).slice(-6).map((m) => ({

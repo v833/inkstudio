@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { extractStepTextChars, type GlyphMap, type SessionRecord } from '@whiteboard/shared';
+import { extractStepTextChars, type GlyphMap, type SessionRecord, type SessionSummary } from '@whiteboard/shared';
 import { glyphService } from './glyphService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -58,13 +58,30 @@ class SessionStore {
     };
   }
 
-  list(limit = 30): SessionRecord[] {
+  list(limit = 30): SessionSummary[] {
     this.init();
+    // Only select lightweight columns; count steps in SQL instead of parsing the
+    // full steps_json blob for every row just to show a list.
     const stmt = this.db!.prepare(
-      'SELECT id, title, style, voice_id, steps_json, history_json, user_strokes_json, created_at, updated_at FROM sessions ORDER BY updated_at DESC LIMIT ?',
+      `SELECT id, title, style, voice_id,
+              json_array_length(steps_json) AS step_count,
+              created_at, updated_at
+         FROM sessions
+        ORDER BY updated_at DESC
+        LIMIT ?`,
     );
-    const rows = stmt.all(limit) as unknown as SessionRow[];
-    return rows.map((r) => this.toRecord(r));
+    const rows = stmt.all(limit) as unknown as Array<
+      Omit<SessionRow, 'steps_json' | 'history_json' | 'user_strokes_json'> & { step_count: number }
+    >;
+    return rows.map((r) => ({
+      id: r.id,
+      title: r.title,
+      style: (r.style as SessionSummary['style']) || 'feynman',
+      voiceId: r.voice_id || 'zh-CN-XiaoxiaoNeural',
+      stepCount: r.step_count ?? 0,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
   }
 
   get(id: string): { session: SessionRecord; glyphs: GlyphMap } | null {
