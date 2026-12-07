@@ -69,6 +69,8 @@ const rectOpSchema = z.object({
   h: z.number().finite().positive(),
   color: inkColorSchema.default('black'),
   fill: fillStyleSchema.default('none'),
+  portalTargetPage: z.number().int().positive().optional().catch(undefined),
+  portalLabel: z.string().trim().min(1).max(32).optional().catch(undefined),
 });
 
 const ellipseOpSchema = z.object({
@@ -82,6 +84,8 @@ const ellipseOpSchema = z.object({
   ry: z.number().finite().positive(),
   color: inkColorSchema.default('black'),
   fill: fillStyleSchema.default('none'),
+  portalTargetPage: z.number().int().positive().optional().catch(undefined),
+  portalLabel: z.string().trim().min(1).max(32).optional().catch(undefined),
 });
 
 const pathOpSchema = z.object({

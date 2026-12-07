@@ -62,6 +62,8 @@ export interface RectOp extends BaseDrawOp {
   h: number;
   color: InkColor;
   fill?: FillStyle;
+  portalTargetPage?: number;
+  portalLabel?: string;
 }
 
 export interface EllipseOp extends BaseDrawOp {
@@ -72,6 +74,8 @@ export interface EllipseOp extends BaseDrawOp {
   ry: number;
   color: InkColor;
   fill?: FillStyle;
+  portalTargetPage?: number;
+  portalLabel?: string;
 }
 
 export interface PathOp extends BaseDrawOp {

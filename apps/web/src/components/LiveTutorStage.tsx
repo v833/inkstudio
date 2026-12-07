@@ -68,16 +68,19 @@ import { SpeechPool } from '../engine/speech';
 import { usePlayback } from '../engine/usePlayback';
 import { useVoiceInput } from '../engine/useVoiceInput';
 import { CaptionBar } from './CaptionBar';
+import { CodeTraceModal } from './CodeTraceModal';
 import { KnowledgeProfilePanel } from './KnowledgeProfilePanel';
 import { MarkerTray } from './MarkerTray';
 import { ScrubBar } from './ScrubBar';
 import {
   Whiteboard,
   type BoardTexture,
+  type PortalBreadcrumb,
   type UserDrawTool,
   type UserStroke,
   type WhiteboardHandle,
 } from './Whiteboard';
+import type { CodeTraceResult } from '../engine/codeTraceCompiler';
 
 const TOPIC_LIBRARY: Array<{ category: string; title: string; prompt: string }> = [
   { category: '数学直觉', title: '勾股定理的面积拼接', prompt: '用几何面积拼接法直观讲解勾股定理' },
@@ -209,6 +212,8 @@ export function LiveTutorStage({
   const [userTool, setUserTool] = useState<UserDrawTool>(null);
   const [userStrokes, setUserStrokes] = useState<UserStroke[]>([]);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [codeTraceOpen, setCodeTraceOpen] = useState(false);
+  const [portalBreadcrumbs, setPortalBreadcrumbs] = useState<PortalBreadcrumb[]>([]);
   const [recording, setRecording] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
 
@@ -368,6 +373,43 @@ export function LiveTutorStage({
     const found = pages.find((p) => cursor >= p.startStep && cursor <= p.endStep);
     return found?.pageNumber ?? 1;
   }, [pages, cursor]);
+  const availablePageNumbers = useMemo(() => pages.map((p) => p.pageNumber), [pages]);
+
+  const handlePortalDrillIn = useCallback(
+    (targetPage: number, label: string) => {
+      const target = pages.find((p) => p.pageNumber === targetPage);
+      if (!target) return;
+      const originPage = pages.find((p) => p.pageNumber === activePageNumber);
+      setPortalBreadcrumbs((prev) => {
+        const base = prev.length
+          ? prev
+          : [{ pageNumber: activePageNumber, label: originPage?.title || '全景总览' }];
+        const existingIdx = base.findIndex((c) => c.pageNumber === targetPage);
+        if (existingIdx >= 0) return base.slice(0, existingIdx + 1);
+        return [...base, { pageNumber: targetPage, label }];
+      });
+      setCursor(target.startStep);
+      setStepDone(false);
+      setPaused(false);
+      setPlaySeq((n) => n + 1);
+    },
+    [pages, activePageNumber],
+  );
+
+  const handlePortalJumpBack = useCallback(
+    (crumbIndex: number) => {
+      const crumb = portalBreadcrumbs[crumbIndex];
+      if (!crumb) return;
+      const target = pages.find((p) => p.pageNumber === crumb.pageNumber);
+      setPortalBreadcrumbs((prev) => (crumbIndex <= 0 ? [] : prev.slice(0, crumbIndex + 1)));
+      if (target) {
+        setCursor(target.endStep);
+        setStepDone(true);
+        setPaused(false);
+      }
+    },
+    [portalBreadcrumbs, pages],
+  );
 
   // Persist session to SQLite backend
   const syncSessionToServer = useCallback(
@@ -402,6 +444,54 @@ export function LiveTutorStage({
     setNoticeMsg(msg);
     window.setTimeout(() => setNoticeMsg((cur) => (cur === msg ? null : cur)), 3200);
   }, []);
+
+  const handleCodeTraceCompiled = useCallback(
+    async ({ title: traceTitle, steps: compiledSteps, trace }: { title: string; steps: BoardStep[]; trace: CodeTraceResult }) => {
+      abortRef.current?.abort();
+      setStreaming(false);
+      setErrorMsg(null);
+      setPortalBreadcrumbs([]);
+      setUserTool(null);
+      setUserStrokes([]);
+      setQuizAnswers({});
+      setOkfContext(null);
+
+      await ensureGlyphsForSteps(compiledSteps);
+      setGlyphRev((v) => v + 1);
+
+      const newSessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nextHistory = [
+        { role: 'user' as const, content: `代码步进解剖：${traceTitle}\n\`\`\`js\n${trace.source}\n\`\`\`` },
+        { role: 'assistant' as const, content: `已在隔离沙盒确定性执行并生成 ${compiledSteps.length} 步代码状态板书。` },
+      ];
+
+      setActiveSessionId(newSessionId);
+      setSessionTitle(traceTitle);
+      setSteps(compiledSteps);
+      setHistory(nextHistory);
+      setCursor(0);
+      setStepDone(false);
+      setPaused(false);
+      setPlaySeq((n) => n + 1);
+      setSidebarTab('outline');
+      flashNotice(`沙盒执行完成（${trace.frames.length} 帧 / ${trace.durationMs}ms），双击总览框可语义下钻`);
+
+      if (!readOnly) {
+        await syncSessionToServer({
+          id: newSessionId,
+          title: traceTitle,
+          style,
+          voiceId,
+          steps: compiledSteps,
+          history: nextHistory,
+          userStrokes: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+      }
+    },
+    [flashNotice, readOnly, style, voiceId, syncSessionToServer],
+  );
 
   const askTutor = useCallback(
     async (
@@ -451,6 +541,7 @@ export function LiveTutorStage({
         setUserStrokes([]);
         setQuizAnswers({});
         setOkfContext(null);
+        setPortalBreadcrumbs([]);
       }
       setSidebarTab('outline');
 
@@ -1028,6 +1119,18 @@ export function LiveTutorStage({
               </button>
             )}
 
+            {!readOnly && (
+              <button
+                type="button"
+                className="ribbon-btn"
+                onClick={() => setCodeTraceOpen(true)}
+                title="在隔离沙盒中运行 JS 算法代码并编译为确定性手绘板书"
+              >
+                <FileCode size={14} strokeWidth={1.8} />
+                <span>代码步进</span>
+              </button>
+            )}
+
             <button type="button" className="ribbon-btn" onClick={cycleTexture} title="切换白板表面底纹">
               <Grid2x2 size={14} strokeWidth={1.8} />
               <span>{currentTextureLabel}</span>
@@ -1212,7 +1315,10 @@ export function LiveTutorStage({
                 role="tab"
                 aria-selected={p.pageNumber === activePageNumber}
                 className={`board-page-tab${p.pageNumber === activePageNumber ? ' is-active' : ''}`}
-                onClick={() => jumpToStep(p.endStep)}
+                onClick={() => {
+                  setPortalBreadcrumbs([]);
+                  jumpToStep(p.endStep);
+                }}
               >
                 <span>P.{p.pageNumber}</span>
                 <em>{p.title}</em>
@@ -1235,6 +1341,11 @@ export function LiveTutorStage({
             userTool={userTool}
             userStrokes={userStrokes}
             highlightedOpIds={circleSelection?.opIds ?? []}
+            activePageNumber={activePageNumber}
+            availablePageNumbers={availablePageNumbers}
+            portalBreadcrumbs={portalBreadcrumbs}
+            onPortalDrillIn={handlePortalDrillIn}
+            onPortalJumpBack={handlePortalJumpBack}
             onUserStrokesChange={setUserStrokes}
           >
             {isEmpty && (
@@ -1956,6 +2067,12 @@ export function LiveTutorStage({
           </div>
         </aside>
       )}
+
+      <CodeTraceModal
+        open={codeTraceOpen}
+        onClose={() => setCodeTraceOpen(false)}
+        onCompiled={handleCodeTraceCompiled}
+      />
     </div>
   );
 }

@@ -2,6 +2,7 @@ import {
   forwardRef,
   memo,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -11,7 +12,7 @@ import {
   type WheelEvent,
 } from 'react';
 import { AnimatePresence, motion, type MotionValue } from 'framer-motion';
-import { ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronRight, ZoomIn, ZoomOut } from 'lucide-react';
 import type { BoardStep, DrawOp, InkColor, SpeakerId } from '@whiteboard/shared';
 import { getOpBox } from '../engine/geometry';
 import { INK_VAR } from '../engine/rough';
@@ -41,6 +42,11 @@ export interface WhiteboardHandle {
   resetViewport: () => void;
 }
 
+export interface PortalBreadcrumb {
+  pageNumber: number;
+  label: string;
+}
+
 export interface WhiteboardProps {
   steps: BoardStep[];
   cursor: number;
@@ -53,6 +59,11 @@ export interface WhiteboardProps {
   userTool?: UserDrawTool;
   userStrokes?: UserStroke[];
   highlightedOpIds?: string[];
+  activePageNumber?: number;
+  availablePageNumbers?: number[];
+  portalBreadcrumbs?: PortalBreadcrumb[];
+  onPortalDrillIn?: (targetPage: number, label: string) => void;
+  onPortalJumpBack?: (crumbIndex: number) => void;
   onUserStrokesChange?: (updater: (prev: UserStroke[]) => UserStroke[]) => void;
   children?: ReactNode;
 }
@@ -94,6 +105,11 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
     userTool = null,
     userStrokes = [],
     highlightedOpIds = [],
+    activePageNumber = 1,
+    availablePageNumbers = [],
+    portalBreadcrumbs = [],
+    onPortalDrillIn,
+    onPortalJumpBack,
     onUserStrokesChange,
     children,
   },
@@ -103,11 +119,21 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const drawingIdRef = useRef<string | null>(null);
   const panStartRef = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const portalTimerRef = useRef<number | null>(null);
 
   const [erasingActive, setErasingActive] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
+  const [portalTransitioning, setPortalTransitioning] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (portalTimerRef.current !== null) {
+        window.clearTimeout(portalTimerRef.current);
+      }
+    };
+  }, []);
 
   const resetViewport = useCallback(() => {
     setZoom(1);
@@ -176,6 +202,52 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
     return [...found];
   }, [steps]);
 
+  const portalTargets = useMemo(() => {
+    if (!onPortalDrillIn || !availablePageNumbers.length) return [];
+    const validPages = new Set(availablePageNumbers);
+    return items
+      .filter((it) => {
+        const op = it.op;
+        if (op.op !== 'rect' && op.op !== 'ellipse') return false;
+        const target = op.portalTargetPage;
+        return Boolean(target && target !== activePageNumber && validPages.has(target));
+      })
+      .map((it) => {
+        const op = it.op as Extract<DrawOp, { op: 'rect' | 'ellipse' }>;
+        return {
+          id: op.id,
+          targetPage: op.portalTargetPage!,
+          label: op.portalLabel || `第 ${op.portalTargetPage} 页细节`,
+          box: getOpBox(op),
+        };
+      });
+  }, [items, activePageNumber, availablePageNumbers, onPortalDrillIn]);
+
+  const triggerPortalDrillIn = useCallback(
+    (targetPage: number, label: string, box: { x: number; y: number; w: number; h: number }) => {
+      if (!onPortalDrillIn || portalTransitioning) return;
+      const surface = surfaceRef.current;
+      setPortalTransitioning(true);
+      if (surface) {
+        const cx = box.x + box.w / 2;
+        const cy = box.y + box.h / 2;
+        const offsetX = ((800 - cx) / 1600) * surface.clientWidth * 1.45;
+        const offsetY = ((450 - cy) / 900) * surface.clientHeight * 1.45;
+        setZoom(1.85);
+        setPan({ x: offsetX, y: offsetY });
+      }
+      if (portalTimerRef.current !== null) window.clearTimeout(portalTimerRef.current);
+      portalTimerRef.current = window.setTimeout(() => {
+        portalTimerRef.current = null;
+        onPortalDrillIn(targetPage, label);
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+        setPortalTransitioning(false);
+      }, 260);
+    },
+    [onPortalDrillIn, portalTransitioning],
+  );
+
   const highlightedBoxes = useMemo(() => {
     if (!highlightedOpIds.length) return [];
     const set = new Set(highlightedOpIds);
@@ -221,13 +293,34 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
     (e: WheelEvent<HTMLDivElement>) => {
       if (!e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
+      if (portalTransitioning) return;
+
+      // Semantic Zoom drill-in: zooming past threshold over a portal container drills into its detail page
+      if (e.deltaY < 0 && zoom >= 2.05 && portalTargets.length > 0 && svgRef.current) {
+        const rect = svgRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const sx = ((e.clientX - rect.left) / rect.width) * 1600;
+          const sy = ((e.clientY - rect.top) / rect.height) * 900;
+          const hit = portalTargets.find(
+            (pt) => sx >= pt.box.x && sx <= pt.box.x + pt.box.w && sy >= pt.box.y && sy <= pt.box.y + pt.box.h,
+          );
+          if (hit) {
+            triggerPortalDrillIn(hit.targetPage, hit.label, hit.box);
+            return;
+          }
+        }
+      }
+
       adjustZoom(e.deltaY < 0 ? 0.15 : -0.15);
     },
-    [adjustZoom],
+    [adjustZoom, portalTransitioning, zoom, portalTargets, triggerPortalDrillIn],
   );
 
   const handlePointerDown = useCallback(
     (e: PointerEvent<SVGSVGElement>) => {
+      // Disable drawing & pan during semantic zoom transition to prevent misaligned strokes
+      if (portalTransitioning) return;
+
       // Pan mode when zoomed in and not using a drawing tool
       if (!userTool && zoom > 1) {
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -251,11 +344,12 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
       drawingIdRef.current = id;
       onUserStrokesChange((prev) => [...prev, { id, color: userTool, pts: [pt] }]);
     },
-    [userTool, zoom, pan, onUserStrokesChange, toSvgCoords],
+    [portalTransitioning, userTool, zoom, pan, onUserStrokesChange, toSvgCoords],
   );
 
   const handlePointerMove = useCallback(
     (e: PointerEvent<SVGSVGElement>) => {
+      if (portalTransitioning) return;
       if (panning && panStartRef.current) {
         const dx = e.clientX - panStartRef.current.x;
         const dy = e.clientY - panStartRef.current.y;
@@ -286,7 +380,7 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
         }),
       );
     },
-    [panning, zoom, clampPan, userTool, erasingActive, onUserStrokesChange, toSvgCoords],
+    [portalTransitioning, panning, zoom, clampPan, userTool, erasingActive, onUserStrokesChange, toSvgCoords],
   );
 
   const handlePointerUp = useCallback(() => {
@@ -315,7 +409,7 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
         onWheel={handleWheel}
       >
         <div
-          className="wb-viewport"
+          className={`wb-viewport${portalTransitioning ? ' is-portal-anim' : ''}`}
           style={{
             transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
           }}
@@ -341,6 +435,48 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
                 erase={item.erase}
               />
             ))}
+
+            {/* Semantic Zoom Portal overlays (double-click container or click badge to drill in) */}
+            {!userTool && portalTargets.length > 0 && (
+              <g data-capture-skip="">
+                {portalTargets.map((pt) => {
+                  const badgeW = Math.min(200, Math.max(122, pt.label.length * 13 + 52));
+                  const bx = pt.box.x + pt.box.w - badgeW - 12;
+                  const by = pt.box.y + 12;
+                  return (
+                    <g
+                      key={`portal_${pt.id}`}
+                      className="wb-portal-group"
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        triggerPortalDrillIn(pt.targetPage, pt.label, pt.box);
+                      }}
+                    >
+                      <rect
+                        x={pt.box.x}
+                        y={pt.box.y}
+                        width={pt.box.w}
+                        height={pt.box.h}
+                        rx={12}
+                        className="wb-portal-hit"
+                      />
+                      <g
+                        className="wb-portal-badge"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerPortalDrillIn(pt.targetPage, pt.label, pt.box);
+                        }}
+                      >
+                        <rect x={bx} y={by} width={badgeW} height={30} rx={15} className="wb-portal-badge-bg" />
+                        <text x={bx + badgeW / 2} y={by + 20} textAnchor="middle" className="wb-portal-badge-text">
+                          ⊕ {pt.label.slice(0, 10)}
+                        </text>
+                      </g>
+                    </g>
+                  );
+                })}
+              </g>
+            )}
 
             {/* Highlight rings around Circle-to-Ask matched elements */}
             {highlightedBoxes.length > 0 && (
@@ -408,6 +544,34 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
             </AnimatePresence>
           </svg>
         </div>
+
+        {/* Semantic Zoom Breadcrumb Navigation (top-left) */}
+        {portalBreadcrumbs.length > 1 && onPortalJumpBack && (
+          <nav className="wb-portal-breadcrumbs" aria-label="画布语义缩放层级" data-capture-skip="">
+            {portalBreadcrumbs.map((crumb, idx) => {
+              const isLast = idx === portalBreadcrumbs.length - 1;
+              return (
+                <span key={`${crumb.pageNumber}_${idx}`} className="wb-crumb-item">
+                  {idx > 0 && <ChevronRight size={12} className="wb-crumb-sep" />}
+                  {isLast ? (
+                    <span className="wb-crumb-current">{crumb.label}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="wb-crumb-btn"
+                      onClick={() => {
+                        resetViewport();
+                        onPortalJumpBack(idx);
+                      }}
+                    >
+                      {crumb.label}
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+          </nav>
+        )}
 
         {/* Zoom Controls Pill (bottom-right) */}
         {steps.length > 0 && (

@@ -51,6 +51,8 @@ inkstudio/
     │       │   ├── exportBoard.ts      # SVG -> 高清 PNG / SVG 导出
     │       │   ├── exportNotes.ts      # 逐页渲染板书导出 Markdown 与可打印 PDF 讲义
     │       │   ├── recordLesson.ts     # Canvas + 音轨 + 烧录字幕合流 WebM 微课录制
+    │       │   ├── codeTraceCompiler.ts # 轻量 JS 插桩与确定性状态差分 BoardStep 编译器
+    │       │   ├── codeTraceWorker.ts  # 隔离 Web Worker 代码执行沙盒（防死循环超时强杀）
     │       │   └── feedbackFx.ts       # Web Audio 轻量正向反馈音效引擎
     │       ├── components/
     │       │   ├── Whiteboard.tsx          # 松石青与暖宣纸质感白板容器、缩放平移与手绘圈选层
@@ -139,6 +141,8 @@ export type BoardOp =
       h: number;
       color: InkColor;
       fill?: FillStyle;
+      portalTargetPage?: number; // 可选语义缩放下钻目标页码
+      portalLabel?: string;      // 下钻角标与面包屑标签
     })
   | (BaseOp & {
       op: 'ellipse';
@@ -148,6 +152,8 @@ export type BoardOp =
       ry: number;
       color: InkColor;
       fill?: FillStyle;
+      portalTargetPage?: number;
+      portalLabel?: string;
     })
   | (BaseOp & {
       op: 'path';
