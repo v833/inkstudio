@@ -11,7 +11,7 @@
 | **精准追问** | 红笔圈选白板任意区域追问 | `geometry.ts`、`Whiteboard.tsx`、`tutorAgent.ts` |
 | **自然打断** | 语音实时打断提问与自动续讲 | `useVoiceInput.ts`、`LiveTutorStage.tsx` |
 | **空间导航** | 多页板书自动分页 + 滚轮缩放平移 + 容器语义缩放下钻与面包屑 | `scheduler.ts`、`Whiteboard.tsx` |
-| **代码活体解剖** | 隔离 Web Worker 执行 JS 算法代码并编译为确定性手绘板书 | `codeTraceCompiler.ts`、`codeTraceWorker.ts`、`CodeTraceModal.tsx` |
+| **代码活体解剖** | 隔离 Web Worker 执行 JS 算法代码并编译为确定性手绘板书 | `codeTrace/`、`codeTraceWorker.ts`、`CodeTraceModal.tsx` |
 | **即时检验** | 动态随堂小测与错题定向反例重画 | `protocol.ts`、`LiveTutorStage.tsx`、`tutorAgent.ts` |
 | **多模态输入** | 粘贴/拖拽截图看图解题、PDF / 代码 / Markdown 解析 | `fileExtractor.ts`、`tutorAgent.ts` |
 | **教学风格** | 费曼通俗 / 推导提分 / 架构工程 / 双师辩论 4 套教学法切换 | `tutorAgent.ts`、`PenAndEraser.tsx`、`speech.ts` |
@@ -39,7 +39,7 @@
 
 ### 3.5 代码执行态活体解剖（Live Runtime Ink）
 - 顶栏提供 **「代码步进」** 入口（`CodeTraceModal.tsx`），内置双指针反转数组、二分查找、递归调用栈 3 个算法样本并支持自由编辑纯 JS 代码。
-- `codeTraceCompiler.ts` + `codeTraceWorker.ts` 在隔离 Web Worker 中遮蔽 DOM/网络全局对象并注入循环步数守卫（默认 `maxSteps = 200`、主线程硬超时 `1500ms` 强杀死循环），采集真实变量、数组、指针下标与调用栈帧，确定性编译为「第 1 页可下钻全景总览 + 第 2 页起逐帧差分手绘板书」，完整复用进度条回放、倍速、圈选追问与多格式讲义导出。
+- `codeTrace/` 流水线（`instrumenter` → `sandbox` → `boardCompiler`，由 `runner` 调度到 `codeTraceWorker.ts`）在隔离 Web Worker 中遮蔽 DOM/网络全局对象并注入循环步数守卫（默认 `maxSteps = 200`、主线程硬超时 `1500ms` 强杀死循环），采集真实变量、数组、指针下标与调用栈帧，确定性编译为「第 1 页可下钻全景总览 + 第 2 页起逐帧差分手绘板书」，完整复用进度条回放、倍速、圈选追问与多格式讲义导出。
 
 ### 4. 动态随堂小测（Live Quiz）
 - AI 可在关键知识点收尾步骤附带结构化 `quiz`（题干、选项、正确答案与解析）。

@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { executeInstrumentedSync } from './codeTraceCompiler';
+import { executeInstrumentedSync } from './codeTrace/sandbox';
 
 self.onmessage = (ev: MessageEvent<{ source: string; maxSteps?: number }>) => {
   try {
