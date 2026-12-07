@@ -124,9 +124,15 @@ export async function defaultSpeechFetcher(
   throw new Error('Empty speech response')
 }
 
+export interface StepVoiceOptions {
+  voiceId?: string | null
+  pan?: number
+}
+
 /**
  * batches adjacent clauses up to 280 chars into a single TTS call,
  * splits via word-level timestamps, and caches preloaded HTMLAudioElements.
+ * Supports optional StereoPannerNode spatial panning per speaker.
  */
 export class SpeechPool {
   private readonly cache = new Map<
@@ -134,9 +140,11 @@ export class SpeechPool {
     Promise<{ audio: HTMLAudioElement; words: WordTiming[] } | null>
   >()
   private readonly objectUrls: string[] = []
-  private readonly connectedAudios = new WeakSet<HTMLAudioElement>()
+  private readonly panners = new WeakMap<HTMLAudioElement, StereoPannerNode>()
+  private readonly pannerList = new Set<StereoPannerNode>()
   private audioCtx: AudioContext | null = null
   private recordDest: MediaStreamAudioDestinationNode | null = null
+  private unlockCleanup: (() => void) | null = null
   private voiceId: string | null = null
 
   constructor(private readonly fetcher: SpeechFetcher = defaultSpeechFetcher) {}
@@ -145,41 +153,132 @@ export class SpeechPool {
     this.voiceId = id
   }
 
+  private bindGestureUnlock() {
+    if (typeof window === 'undefined' || this.unlockCleanup) return
+    const unlock = () => {
+      this.ensureAudioReady()
+      if (!this.audioCtx || this.audioCtx.state === 'running') {
+        this.unlockCleanup?.()
+      }
+    }
+    window.addEventListener('pointerdown', unlock, { capture: true })
+    window.addEventListener('keydown', unlock, { capture: true })
+    this.unlockCleanup = () => {
+      window.removeEventListener('pointerdown', unlock, { capture: true })
+      window.removeEventListener('keydown', unlock, { capture: true })
+      this.unlockCleanup = null
+    }
+  }
+
+  private ensureContext(): AudioContext | null {
+    if (typeof window === 'undefined' || typeof AudioContext === 'undefined') return null
+    if (!this.audioCtx) {
+      this.audioCtx = new AudioContext()
+      if (this.audioCtx.state === 'suspended') {
+        this.bindGestureUnlock()
+      }
+    }
+    return this.audioCtx
+  }
+
+  ensureAudioReady(): Promise<boolean> {
+    if (!this.audioCtx) return Promise.resolve(true)
+    if (this.audioCtx.state === 'running') {
+      this.unlockCleanup?.()
+      return Promise.resolve(true)
+    }
+    if (this.audioCtx.state === 'suspended') {
+      return this.audioCtx
+        .resume()
+        .then(() => {
+          const running = this.audioCtx?.state === 'running'
+          if (running) this.unlockCleanup?.()
+          return Boolean(running)
+        })
+        .catch(() => false)
+    }
+    return Promise.resolve(false)
+  }
+
+  isAudioSuspended(): boolean {
+    return Boolean(this.audioCtx && this.audioCtx.state === 'suspended')
+  }
+
   /**
    * Returns a live MediaStream mixing all TTS audio played by this pool,
    * while simultaneously routing audio to speakers so recording includes voiceover!
    */
   getAudioCaptureStream(): MediaStream | null {
-    if (typeof window === 'undefined' || typeof AudioContext === 'undefined') return null
-    if (!this.audioCtx) {
-      this.audioCtx = new AudioContext()
-      this.recordDest = this.audioCtx.createMediaStreamDestination()
+    const ctx = this.ensureContext()
+    if (!ctx) return null
+    if (!this.recordDest) {
+      this.recordDest = ctx.createMediaStreamDestination()
+      // Attach any existing spatial panners into the recording destination
+      for (const panner of this.pannerList) {
+        try {
+          panner.connect(this.recordDest)
+        } catch {
+          // ignore already connected
+        }
+      }
     }
-    if (this.audioCtx.state === 'suspended') {
-      void this.audioCtx.resume().catch(() => void 0)
-    }
-    // Wire any already-cached audio elements into the shared audio bus
+    this.ensureAudioReady()
+    // Wire any already-cached audio elements into the shared audio bus without overriding existing pan
     for (const entry of this.cache.values()) {
       void entry.then((loaded) => {
-        if (loaded?.audio) this.connectAudioToBus(loaded.audio)
+        if (loaded?.audio) this.connectAudioToBus(loaded.audio, undefined, true)
       })
     }
-    return this.recordDest?.stream ?? null
+    return this.recordDest.stream
   }
 
-  private connectAudioToBus(el: HTMLAudioElement) {
-    if (!this.audioCtx || !this.recordDest || this.connectedAudios.has(el)) return
+  private connectAudioToBus(el: HTMLAudioElement, pan?: number, forceAttach = false) {
+    const clampedPan = pan !== undefined ? Math.min(1, Math.max(-1, pan)) : undefined
+    const existingPanner = this.panners.get(el)
+    if (existingPanner && this.audioCtx) {
+      if (clampedPan !== undefined) {
+        existingPanner.pan.setTargetAtTime(clampedPan, this.audioCtx.currentTime, 0.02)
+      }
+      if (this.recordDest) {
+        try {
+          existingPanner.connect(this.recordDest)
+        } catch {
+          // ignore already connected
+        }
+      }
+      return
+    }
+
+    const initialPan = clampedPan ?? 0
+    const needsBus = forceAttach || Boolean(this.recordDest) || Math.abs(initialPan) > 0.01
+    if (!needsBus) return
+
+    const ctx = this.ensureContext()
+    if (!ctx) return
+
     try {
-      const src = this.audioCtx.createMediaElementSource(el)
-      src.connect(this.audioCtx.destination)
-      src.connect(this.recordDest)
-      this.connectedAudios.add(el)
+      const src = ctx.createMediaElementSource(el)
+      if (typeof ctx.createStereoPanner === 'function') {
+        const panner = ctx.createStereoPanner()
+        panner.pan.value = initialPan
+        src.connect(panner)
+        panner.connect(ctx.destination)
+        if (this.recordDest) panner.connect(this.recordDest)
+        this.panners.set(el, panner)
+        this.pannerList.add(panner)
+      } else {
+        src.connect(ctx.destination)
+        if (this.recordDest) src.connect(this.recordDest)
+      }
     } catch {
       // ignore if already attached
     }
   }
 
-  async stepVoices(clauses: string[]): Promise<Array<VoiceSegment | null>> {
+  async stepVoices(
+    clauses: string[],
+    options?: StepVoiceOptions
+  ): Promise<Array<VoiceSegment | null>> {
     const batches: number[][] = []
     let cur: number[] = []
     let len = 0
@@ -195,11 +294,14 @@ export class SpeechPool {
     })
     if (cur.length) batches.push(cur)
 
+    const voiceOverride = options?.voiceId ?? undefined
+    const pan = options?.pan
+
     const results = await Promise.all(
       batches.map(async (indices) => {
         const texts = indices.map((i) => clauses[i])
         const mergedText = joinClauses(texts)
-        const loaded = await this.prefetch(mergedText)
+        const loaded = await this.prefetch(mergedText, voiceOverride, pan)
         if (!loaded) return indices.map(() => null)
 
         const totalMs = Number.isFinite(loaded.audio.duration) ? loaded.audio.duration * 1000 : 0
@@ -211,15 +313,25 @@ export class SpeechPool {
     return results.flat()
   }
 
-  prefetch(text: string): Promise<{ audio: HTMLAudioElement; words: WordTiming[] } | null> {
+  prefetch(
+    text: string,
+    voiceOverride?: string | null,
+    pan?: number
+  ): Promise<{ audio: HTMLAudioElement; words: WordTiming[] } | null> {
     const clean = text.trim()
     if (!clean) return Promise.resolve(null)
 
-    const key = `${this.voiceId ?? ''}\n${clean}`
+    const resolvedVoice = voiceOverride !== undefined ? voiceOverride : this.voiceId
+    const key = `${resolvedVoice ?? ''}\n${clean}`
     const cached = this.cache.get(key)
-    if (cached) return cached
+    if (cached) {
+      return cached.then((loaded) => {
+        if (loaded?.audio && pan !== undefined) this.connectAudioToBus(loaded.audio, pan)
+        return loaded
+      })
+    }
 
-    const job = this.fetcher(clean, this.voiceId)
+    const job = this.fetcher(clean, resolvedVoice)
       .then(async ({ url, words }) => {
         if (!url) return null
         if (url.startsWith('blob:')) this.objectUrls.push(url)
@@ -240,7 +352,7 @@ export class SpeechPool {
           el.src = url
           el.load()
         })
-        if (audio) this.connectAudioToBus(audio)
+        if (audio) this.connectAudioToBus(audio, pan)
         return audio ? { audio, words: words ?? [] } : null
       })
       .catch(() => null)
@@ -256,6 +368,7 @@ export class SpeechPool {
   }
 
   dispose() {
+    this.unlockCleanup?.()
     for (const p of this.cache.values()) {
       p.then((v) => v?.audio.pause())
     }
@@ -264,5 +377,11 @@ export class SpeechPool {
     }
     this.cache.clear()
     this.objectUrls.length = 0
+    this.pannerList.clear()
+    if (this.audioCtx) {
+      void this.audioCtx.close().catch(() => void 0)
+      this.audioCtx = null
+      this.recordDest = null
+    }
   }
 }

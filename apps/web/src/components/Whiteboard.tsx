@@ -12,7 +12,7 @@ import {
 } from 'react';
 import { AnimatePresence, motion, type MotionValue } from 'framer-motion';
 import { ZoomIn, ZoomOut } from 'lucide-react';
-import type { BoardStep, DrawOp, InkColor } from '@whiteboard/shared';
+import type { BoardStep, DrawOp, InkColor, SpeakerId } from '@whiteboard/shared';
 import { getOpBox } from '../engine/geometry';
 import { INK_VAR } from '../engine/rough';
 import { findEraseTimings, reduceBoardState, type ScheduledOp, type StepSchedule } from '../engine/scheduler';
@@ -164,6 +164,17 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
 
     return { items: list, animating: true };
   }, [steps, cursor, stepDone, schedule, onBoardBefore]);
+
+  const debateSpeakers = useMemo(() => {
+    const found = new Set<SpeakerId>();
+    for (const st of steps) {
+      if (st.speaker) found.add(st.speaker);
+      for (const op of st.ops) {
+        if (op.speaker) found.add(op.speaker);
+      }
+    }
+    return [...found];
+  }, [steps]);
 
   const highlightedBoxes = useMemo(() => {
     if (!highlightedOpIds.length) return [];
@@ -376,7 +387,13 @@ const WhiteboardInner = forwardRef<WhiteboardHandle, WhiteboardProps>(function W
                 animate={{ opacity: pen ? 1 : 0 }}
                 transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
               >
-                <PenAndEraser clock={clock} ops={schedule.ops} onBoard={onBoardBefore} />
+                <PenAndEraser
+                  clock={clock}
+                  ops={schedule.ops}
+                  onBoard={onBoardBefore}
+                  stepSpeaker={steps[cursor]?.speaker}
+                  debateSpeakers={debateSpeakers}
+                />
               </motion.g>
             )}
 

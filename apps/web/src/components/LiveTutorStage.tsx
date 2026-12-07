@@ -43,6 +43,7 @@ import {
 } from 'lucide-react';
 import {
   extractStepTextChars,
+  getSpeakerProfile,
   TUTOR_STYLES,
   VOICE_PRESETS,
   type AttachmentPayload,
@@ -55,6 +56,7 @@ import {
   type StreamOkfContextEvent,
   type TutorStyle,
 } from '@whiteboard/shared';
+import { INK_VAR } from '../engine/rough';
 import { exportWhiteboardPng } from '../engine/exportBoard';
 import { exportLessonMarkdown, exportLessonPrintablePdf } from '../engine/exportNotes';
 import { triggerCelebration } from '../engine/feedbackFx';
@@ -188,6 +190,9 @@ export function LiveTutorStage({
   const [speed, setSpeed] = useState(1);
   const [style, setStyle] = useState<TutorStyle>('feynman');
   const [voiceId, setVoiceId] = useState<string>(VOICE_PRESETS[0].id);
+  const [serverModels, setServerModels] = useState<{ primary: string | null; debateCritic: string | null } | null>(
+    null,
+  );
 
   const [streaming, setStreaming] = useState(false);
   const [input, setInput] = useState('');
@@ -243,6 +248,19 @@ export function LiveTutorStage({
   useEffect(() => {
     speech.setVoice(voiceId);
   }, [speech, voiceId]);
+
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) =>
+        r.ok
+          ? (r.json() as Promise<{ models?: { primary: string | null; debateCritic: string | null } }>)
+          : null,
+      )
+      .then((data) => {
+        if (data?.models) setServerModels(data.models);
+      })
+      .catch(() => void 0);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -321,13 +339,15 @@ export function LiveTutorStage({
     }
   }, [stepDone, paused, pendingQuiz, cursor, steps.length]);
 
-  // Prefetch next 3 steps' voices
+  // Prefetch next 3 steps' voices (respecting per-speaker voice & stereo pan in debate mode)
   useEffect(() => {
     if (muted) return;
     for (const s of steps.slice(cursor, cursor + 3)) {
+      const sp = getSpeakerProfile(s.speaker);
+      const voiceOpts = sp ? { voiceId: sp.voiceId, pan: sp.pan } : undefined;
       // stepVoices can reject (e.g. network failure); swallow so it never surfaces
       // as an unhandled rejection. Failures are retried naturally on actual playback.
-      speech.stepVoices(groupStepClauses(s).map((c) => c.say)).catch(() => void 0);
+      speech.stepVoices(groupStepClauses(s).map((c) => c.say), voiceOpts).catch(() => void 0);
     }
   }, [muted, speech, steps, cursor]);
 
@@ -487,6 +507,9 @@ export function LiveTutorStage({
             } else if (payload.type === 'board_step') {
               const ev = payload as StreamBoardStepEvent;
               registerGlyphs(ev.glyphs);
+              if (ev.step.degraded) {
+                flashNotice('严谨派模型暂时不可用，本步已自动由主讲模型降级接力');
+              }
               collectedSteps.push(ev.step);
               assistantTexts.push(ev.step.say);
               setSteps([...collectedSteps]);
@@ -967,19 +990,34 @@ export function LiveTutorStage({
             )}
 
             {/* Voice Selector (#9) */}
-            <select
-              className="ribbon-select"
-              value={voiceId}
-              onChange={(e) => setVoiceId(e.target.value)}
-              title="切换 AI 讲解音色"
-              aria-label="讲解音色"
-            >
-              {VOICE_PRESETS.map((v) => (
-                <option key={v.id} value={v.id}>
-                  音色：{v.label}
-                </option>
-              ))}
-            </select>
+            {style === 'debate' ? (
+              <span
+                className="ribbon-select is-debate-audio"
+                title={
+                  serverModels?.primary && serverModels?.debateCritic
+                    ? `双师辩论模式：直觉派 ${serverModels.primary}（左声道 L）× 严谨派 ${serverModels.debateCritic}（右声道 R）同台接力`
+                    : '双师辩论模式：自动按角色分配左/右声道空间声场（直觉派 L · 严谨派 R）'
+                }
+              >
+                {serverModels?.primary && serverModels?.debateCritic
+                  ? `双师：${serverModels.primary}(L) × ${serverModels.debateCritic}(R)`
+                  : '声场：双师左/右声道'}
+              </span>
+            ) : (
+              <select
+                className="ribbon-select"
+                value={voiceId}
+                onChange={(e) => setVoiceId(e.target.value)}
+                title="切换 AI 讲解音色"
+                aria-label="讲解音色"
+              >
+                {VOICE_PRESETS.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    音色：{v.label}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="stage-ribbon-actions">
@@ -1468,13 +1506,36 @@ export function LiveTutorStage({
               </div>
 
               <div className="lbd-said">
-                {activeClauses && <CaptionBar clock={playback.clock} clauses={activeClauses} />}
+                {activeClauses && (
+                  <CaptionBar
+                    clock={playback.clock}
+                    clauses={activeClauses}
+                    speaker={currentStep?.speaker}
+                    degraded={currentStep?.degraded}
+                  />
+                )}
                 {!activeClauses && (errorMsg || voice.error) && (
                   <span className="wb-error-text">{errorMsg || voice.error}</span>
                 )}
-                {!activeClauses && !errorMsg && !voice.error && currentStep?.say && (
-                  <p className="wb-caption-static">{currentStep.say}</p>
-                )}
+                {!activeClauses && !errorMsg && !voice.error && currentStep?.say && (() => {
+                  const sp = getSpeakerProfile(currentStep.speaker);
+                  return (
+                    <div className="wb-caption">
+                      {sp && (
+                        <span
+                          className={`wb-speaker-badge${currentStep.degraded ? ' is-degraded' : ''}`}
+                          style={{ borderColor: INK_VAR[sp.color] }}
+                        >
+                          <i className="wb-speaker-dot" style={{ background: INK_VAR[sp.color] }} />
+                          <span>{sp.shortName}</span>
+                          <em className="wb-speaker-ch">{sp.channelTag}</em>
+                          {currentStep.degraded && <em className="wb-speaker-degraded">降级</em>}
+                        </span>
+                      )}
+                      <p className="wb-caption-static">{currentStep.say}</p>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="lbd-controls">
@@ -1774,6 +1835,17 @@ export function LiveTutorStage({
                             <div className="outline-card-top">
                               <button type="button" className="outline-jump-head" onClick={() => jumpToStep(idx)}>
                                 <span className="outline-step-num">{String(idx + 1).padStart(2, '0')}</span>
+                                {(() => {
+                                  const sp = getSpeakerProfile(st.speaker);
+                                  return sp ? (
+                                    <span
+                                      className="outline-speaker-pill"
+                                      style={{ borderColor: INK_VAR[sp.color], color: INK_VAR[sp.color] }}
+                                    >
+                                      {sp.shortName}
+                                    </span>
+                                  ) : null;
+                                })()}
                                 <span className="outline-step-title">{st.title || `板书步骤 ${idx + 1}`}</span>
                               </button>
                               {st.quiz && <span className="outline-quiz-tag">小测</span>}

@@ -1,8 +1,19 @@
 import { z } from 'zod';
-import { BOARD_HEIGHT, BOARD_WIDTH, type BoardOp, type BoardQuiz, type BoardStep } from './protocol.js';
+import {
+  BOARD_HEIGHT,
+  BOARD_WIDTH,
+  type BoardOp,
+  type BoardQuiz,
+  type BoardStep,
+  type SpeakerId,
+} from './protocol.js';
 
 const inkColorSchema = z.enum(['black', 'blue', 'red', 'green', 'orange']).catch('black');
 const fillStyleSchema = z.enum(['none', 'hachure', 'solid']).catch('none');
+const speakerSchema = z
+  .enum(['feynman', 'critic', 'buddy'])
+  .optional()
+  .catch(undefined) as z.ZodType<SpeakerId | undefined>;
 
 const clamp = (val: number, min: number, max: number) => Math.min(max, Math.max(min, val));
 const safeId = (prefix: string, idx: number) => `${prefix}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
@@ -11,6 +22,7 @@ const textOpSchema = z.object({
   op: z.literal('text'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   text: z.string().min(1),
   x: z.number().finite(),
   y: z.number().finite(),
@@ -24,6 +36,7 @@ const mathOpSchema = z.object({
   op: z.literal('math'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   tex: z.string().min(1),
   x: z.number().finite(),
   y: z.number().finite(),
@@ -35,6 +48,7 @@ const lineOpSchema = z.object({
   op: z.literal('line'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   x1: z.number().finite(),
   y1: z.number().finite(),
   x2: z.number().finite(),
@@ -48,6 +62,7 @@ const rectOpSchema = z.object({
   op: z.literal('rect'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   x: z.number().finite(),
   y: z.number().finite(),
   w: z.number().finite().positive(),
@@ -60,6 +75,7 @@ const ellipseOpSchema = z.object({
   op: z.literal('ellipse'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   cx: z.number().finite(),
   cy: z.number().finite(),
   rx: z.number().finite().positive(),
@@ -72,6 +88,7 @@ const pathOpSchema = z.object({
   op: z.literal('path'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   d: z.string().min(2),
   color: inkColorSchema.default('black'),
   width: z.number().finite().positive().default(3.4),
@@ -82,6 +99,7 @@ const plotOpSchema = z.object({
   op: z.literal('plot'),
   id: z.string().min(1).optional(),
   say: z.string().optional(),
+  speaker: speakerSchema,
   x: z.number().finite(),
   y: z.number().finite(),
   w: z.number().finite().positive().default(520),
@@ -104,6 +122,7 @@ const eraseOpSchema = z.object({
   ids: z.array(z.string()).default([]),
   all: z.boolean().default(false),
   say: z.string().optional(),
+  speaker: speakerSchema,
 });
 
 const rawOpSchema = z.discriminatedUnion('op', [
@@ -135,6 +154,8 @@ const quizSchema = z.object({
 export const rawStepSchema = z.object({
   type: z.literal('step').default('step'),
   title: z.string().optional(),
+  speaker: speakerSchema,
+  degraded: z.boolean().optional(),
   say: z.string().default(''),
   ops: z.array(z.unknown()).default([]),
   quiz: z.unknown().optional(),
@@ -236,6 +257,8 @@ export function sanitizeBoardStep(raw: unknown): BoardStep | null {
   return {
     type: 'step',
     title: parsed.data.title?.trim() || undefined,
+    ...(parsed.data.speaker ? { speaker: parsed.data.speaker } : {}),
+    ...(parsed.data.degraded ? { degraded: true } : {}),
     say: parsed.data.say.trim(),
     ops,
     ...(quiz ? { quiz } : {}),

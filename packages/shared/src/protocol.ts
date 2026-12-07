@@ -2,11 +2,25 @@ export type InkColor = 'black' | 'blue' | 'red' | 'green' | 'orange';
 export type FillStyle = 'none' | 'hachure' | 'solid';
 export type TextAnchor = 'start' | 'middle' | 'end';
 export type ArrowType = 'none' | 'end' | 'both';
-export type TutorStyle = 'feynman' | 'exam' | 'engineer';
+export type TutorStyle = 'feynman' | 'exam' | 'engineer' | 'debate';
+export type SpeakerId = 'feynman' | 'critic' | 'buddy';
+
+export interface SpeakerProfile {
+  id: SpeakerId;
+  name: string;
+  shortName: string;
+  role: string;
+  color: InkColor;
+  voiceId: string;
+  pan: number; // Stereo pan in [-1, 1]: negative = left, positive = right
+  channelTag: 'L' | 'C' | 'R';
+  dock: { x: number; y: number };
+}
 
 export interface BaseDrawOp {
   id: string;
   say?: string;
+  speaker?: SpeakerId;
 }
 
 export interface TextOp extends BaseDrawOp {
@@ -94,6 +108,7 @@ export interface EraseOp {
   ids: string[];
   all?: boolean;
   say?: string;
+  speaker?: SpeakerId;
 }
 
 export type DrawOp = TextOp | MathOp | LineOp | RectOp | EllipseOp | PathOp | PlotOp;
@@ -114,6 +129,8 @@ export interface BoardQuiz {
 export interface BoardStep {
   type: 'step';
   title?: string;
+  speaker?: SpeakerId;
+  degraded?: boolean;
   say: string;
   ops: BoardOp[];
   quiz?: BoardQuiz;
@@ -309,7 +326,51 @@ export const TUTOR_STYLES: Array<{ id: TutorStyle; label: string; desc: string }
   { id: 'feynman', label: '费曼通俗', desc: '多生活类比、图大字少、直觉优先' },
   { id: 'exam', label: '推导提分', desc: '公式严密、标注边界条件与易错点' },
   { id: 'engineer', label: '架构工程', desc: '框图/时序图/数据流与复杂度权衡' },
+  { id: 'debate', label: '双师辩论', desc: '双笔同台互怼，左右声道沉浸碰撞' },
 ];
+
+export const SPEAKER_IDS: readonly SpeakerId[] = ['feynman', 'critic', 'buddy'] as const;
+
+export const SPEAKER_PROFILES: Record<SpeakerId, SpeakerProfile> = {
+  feynman: {
+    id: 'feynman',
+    name: '直觉派 · 费曼',
+    shortName: '直觉派',
+    role: '类比建直觉',
+    color: 'green',
+    voiceId: 'zh-CN-XiaoxiaoNeural',
+    pan: -0.58,
+    channelTag: 'L',
+    dock: { x: 84, y: 846 },
+  },
+  critic: {
+    id: 'critic',
+    name: '严谨派 · 评审',
+    shortName: '严谨派',
+    role: '反例挑边界',
+    color: 'blue',
+    voiceId: 'zh-CN-YunxiNeural',
+    pan: 0.58,
+    channelTag: 'R',
+    dock: { x: 1516, y: 846 },
+  },
+  buddy: {
+    id: 'buddy',
+    name: '好奇同桌',
+    shortName: '同桌',
+    role: '追问避盲区',
+    color: 'orange',
+    voiceId: 'zh-CN-XiaoyiNeural',
+    pan: 0,
+    channelTag: 'C',
+    dock: { x: 800, y: 856 },
+  },
+};
+
+export function getSpeakerProfile(speaker?: SpeakerId | string | null): SpeakerProfile | null {
+  if (!speaker) return null;
+  return speaker in SPEAKER_PROFILES ? SPEAKER_PROFILES[speaker as SpeakerId] : null;
+}
 
 export const BOARD_WIDTH = 1600;
 export const BOARD_HEIGHT = 900;

@@ -9,6 +9,7 @@ import type {
   StreamTutorRequest,
 } from '@whiteboard/shared';
 import { glyphService } from '../services/glyphService.js';
+import { getDebateCriticLlmEndpoint, getPrimaryLlmEndpoint } from '../services/llmClient.js';
 import { ttsService } from '../services/ttsService.js';
 import { evaluateFeynmanTeaching, streamTutorSteps } from '../services/tutorAgent.js';
 import { getDemoLesson } from '../services/demoLesson.js';
@@ -17,10 +18,18 @@ import { extractUploadedFile } from '../services/fileExtractor.js';
 import { okfService } from '../services/okfService.js';
 
 export async function whiteboardRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/api/health', async () => ({
-    ok: true,
-    glyphsLoaded: glyphService.getCount(),
-  }));
+  app.get('/api/health', async () => {
+    const primary = getPrimaryLlmEndpoint();
+    const debateCritic = getDebateCriticLlmEndpoint();
+    return {
+      ok: true,
+      glyphsLoaded: glyphService.getCount(),
+      models: {
+        primary: primary?.model ?? null,
+        debateCritic: debateCritic?.model ?? null,
+      },
+    };
+  });
 
   app.get<{ Querystring: { text?: string } }>('/api/whiteboard/glyphs', async (req) => {
     const text = req.query.text ?? '';

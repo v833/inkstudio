@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMotionValue, type MotionValue } from 'framer-motion';
-import type { BoardStep } from '@whiteboard/shared';
+import { getSpeakerProfile, type BoardStep } from '@whiteboard/shared';
 import { groupStepClauses, scheduleStep, type StepSchedule } from './scheduler';
 import type { SpeechPool, VoiceSegment } from './speech';
 
@@ -59,10 +59,14 @@ export function usePlayback(options: PlaybackOptions): PlaybackState {
       const timeoutFallback = new Promise<Array<VoiceSegment | null>>((resolve) =>
         window.setTimeout(() => resolve(clauseTexts.map(() => null)), 7000),
       );
+      const speakerProfile = getSpeakerProfile(step.speaker);
+      const voiceOpts = speakerProfile
+        ? { voiceId: speakerProfile.voiceId, pan: speakerProfile.pan }
+        : undefined;
       const segs =
         muted || !speech
           ? clauseTexts.map(() => null)
-          : await Promise.race([speech.stepVoices(clauseTexts), timeoutFallback]);
+          : await Promise.race([speech.stepVoices(clauseTexts, voiceOpts), timeoutFallback]);
 
       if (cancelled) return;
 
@@ -163,14 +167,28 @@ export function usePlayback(options: PlaybackOptions): PlaybackState {
             audio.currentTime = Math.max(0, expectedAudioMs / 1000);
           }
           lastAudioTime.set(audio, audio.currentTime);
-          audio.play().catch((err: unknown) => {
-            const name = (err as { name?: string })?.name;
-            if (name === 'NotAllowedError') {
-              setSoundBlocked(true);
-            } else if (name !== 'AbortError') {
-              failed.add(audio);
-            }
-          });
+          const readyPromise = speech?.ensureAudioReady();
+          audio
+            .play()
+            .then(async () => {
+              if (!speech || !speech.isAudioSuspended()) return;
+              const running = await Promise.race([
+                readyPromise ?? Promise.resolve(false),
+                new Promise<boolean>((resolve) => window.setTimeout(() => resolve(!speech.isAudioSuspended()), 120)),
+              ]);
+              if (!running && speech.isAudioSuspended()) {
+                audio.pause();
+                setSoundBlocked(true);
+              }
+            })
+            .catch((err: unknown) => {
+              const name = (err as { name?: string })?.name;
+              if (name === 'NotAllowedError') {
+                setSoundBlocked(true);
+              } else if (name !== 'AbortError') {
+                failed.add(audio);
+              }
+            });
         } else if (audio.currentTime !== lastAudioTime.get(audio)) {
           lastAudioTime.set(audio, audio.currentTime);
           const diff = audio.currentTime * 1000 - expectedAudioMs;
@@ -196,17 +214,20 @@ export function usePlayback(options: PlaybackOptions): PlaybackState {
     };
   }, [schedule, paused, soundBlocked, clock]);
 
-  // Recover automatically once user interacts if autoplay was blocked
+  // Recover automatically once user interacts if autoplay or AudioContext was blocked
   useEffect(() => {
     if (!soundBlocked) return;
-    const unlock = () => setSoundBlocked(false);
+    const unlock = () => {
+      speech?.ensureAudioReady();
+      setSoundBlocked(false);
+    };
     window.addEventListener('pointerdown', unlock, { once: true });
     window.addEventListener('keydown', unlock, { once: true });
     return () => {
       window.removeEventListener('pointerdown', unlock);
       window.removeEventListener('keydown', unlock);
     };
-  }, [soundBlocked]);
+  }, [soundBlocked, speech]);
 
   return { clock, schedule, soundBlocked, seek };
 }

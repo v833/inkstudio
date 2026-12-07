@@ -3,16 +3,25 @@ import {
   extractStepTextChars,
   resolveStepCollisions,
   sanitizeBoardStep,
+  type AttachmentPayload,
   type BoardStep,
   type DrawOp,
   type FeynmanEvalRequest,
   type FeynmanEvalResponse,
   type GlyphMap,
+  type SpeakerId,
   type StreamTutorRequest,
   type TutorStyle,
 } from '@whiteboard/shared';
 import { glyphService } from './glyphService.js';
-import { getLlmApiMode, getLlmClient, getLlmModel } from './llmClient.js';
+import {
+  getDebateCriticLlmEndpoint,
+  getLlmApiMode,
+  getLlmClient,
+  getLlmModel,
+  getPrimaryLlmEndpoint,
+  type LlmEndpoint,
+} from './llmClient.js';
 
 const STYLE_DIRECTIVES: Record<TutorStyle, string> = {
   feynman: `当前教学风格：【费曼通俗版】
@@ -24,6 +33,13 @@ const STYLE_DIRECTIVES: Record<TutorStyle, string> = {
   engineer: `当前教学风格：【架构工程版】
 - 优先画系统框图、数据流向、时序图或状态机，用不同颜色区分角色/模块；
 - 标出关键权衡（时间/空间复杂度、吞吐/延迟、容错边界）与工程落地要点。`,
+  debate: `当前教学风格：【双师同台辩论剧场】
+- 你需要同时编排两位同台搭档（必要时可让第三位好奇同桌插话），每一步 BoardStep 必须带上 "speaker" 字段：
+  - "feynman"（直觉派·费曼）：主攻白板左侧（x: 100~740），偏爱松绿("green")与炭黑("black")，先用生活类比和直观图景建立直觉；
+  - "critic"（严谨派·评审）：主攻白板右侧（x: 820~1480），偏爱群青("blue")与朱砂("red")，紧接着从左侧元素拉箭头出来挑刺、举反例、补全严密边界条件或公式约束；
+  - "buddy"（好奇同桌，可选 1 步）：偏爱赭橙("orange")，抛出学习者最容易踩坑的直觉追问。
+- 节奏要求：输出 3~4 步紧凑交替交锋（例如 feynman -> critic -> feynman 或 feynman -> critic -> buddy -> critic），口语要有鲜活的对话感（如“等等，我来挑个刺！”、“好问题，那我们把漏洞补上”），不要干巴巴念定义；
+- 最后一步由双方达成共识收尾并附带一道高辨识度随堂小测 quiz。`,
 };
 
 const BASE_SYSTEM_PROMPT = `你是一位擅长在白板上“边画边讲”的一对一 AI 私教。
@@ -41,7 +57,7 @@ const BASE_SYSTEM_PROMPT = `你是一位擅长在白板上“边画边讲”的�
   - "orange": 能量、光源、高亮标注
 
 ### 每行 JSON 格式（BoardStep）
-{"type":"step","title":"章节短标题(4-10字)","say":"这一步的口语讲解(18-48字)","ops":[...],"quiz":可选}
+{"type":"step","title":"章节短标题(4-10字)","speaker":"可选:feynman|critic|buddy(双师辩论模式必填)","say":"这一步的口语讲解(18-48字)","ops":[...],"quiz":可选}
 
 ### 支持的 ops 原语
 1. text: {"op":"text","id":"唯一id","text":"简短板书","x":800,"y":110,"size":56,"color":"black","anchor":"middle","page":可选PDF页码整数,"say":"可选子句锚点"}
@@ -119,11 +135,99 @@ function buildUserContextText(req: StreamTutorRequest): string {
 function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
   const q = req.prompt.trim();
   const hasExisting = (req.currentBoardOps?.length ?? 0) > 0;
+  const isDebate = req.style === 'debate';
 
   if (req.circleSelection?.summary?.length) {
     const b = req.circleSelection.box;
-    const anchorX = Math.min(1100, Math.max(180, b.x + b.w + 70));
-    const anchorY = Math.min(620, Math.max(220, b.y));
+    const anchorX = Math.min(1080, Math.max(180, b.x + b.w + 70));
+    const anchorY = Math.min(540, Math.max(200, b.y));
+    const ts = Date.now();
+
+    if (isDebate) {
+      return [
+        {
+          type: 'step',
+          speaker: 'critic',
+          title: '严谨派：先点破隐藏盲区',
+          say: '你圈出来的这块正是大家最容易踩坑的地方！先看边界前提，一旦越界或冲突就会失效。',
+          ops: [
+            {
+              op: 'line',
+              id: `circ_c_arr_${ts}`,
+              x1: Math.round(b.x + b.w),
+              y1: Math.round(b.y + b.h / 2),
+              x2: Math.round(anchorX - 16),
+              y2: Math.round(anchorY + 45),
+              color: 'blue',
+              arrow: 'end',
+              say: '你圈出来的这块正是大家最容易踩坑的地方！',
+            },
+            {
+              op: 'rect',
+              id: `circ_c_box_${ts}`,
+              x: Math.round(anchorX),
+              y: Math.round(anchorY),
+              w: 440,
+              h: 118,
+              color: 'blue',
+              fill: 'solid',
+              say: '先看边界前提，一旦越界或冲突就会失效。',
+            },
+            {
+              op: 'text',
+              id: `circ_c_txt_${ts}`,
+              text: `易错边界：${req.circleSelection.summary[0].slice(0, 14)}`,
+              x: Math.round(anchorX + 22),
+              y: Math.round(anchorY + 68),
+              size: 27,
+              color: 'red',
+              anchor: 'start',
+            },
+          ],
+        },
+        {
+          type: 'step',
+          speaker: 'feynman',
+          title: '直觉派：一句话落地拆透',
+          say: '把刚才的边界补上就彻底通透了：抓住输入守恒方向再加一层兜底，就能稳稳落地！',
+          ops: [
+            {
+              op: 'line',
+              id: `circ_f_arr_${ts}`,
+              x1: Math.round(anchorX + 220),
+              y1: Math.round(anchorY + 124),
+              x2: Math.round(anchorX + 220),
+              y2: Math.round(anchorY + 178),
+              color: 'green',
+              arrow: 'end',
+              say: '把刚才的边界补上就彻底通透了：',
+            },
+            {
+              op: 'rect',
+              id: `circ_f_box_${ts}`,
+              x: Math.round(anchorX),
+              y: Math.round(anchorY + 186),
+              w: 440,
+              h: 120,
+              color: 'green',
+              fill: 'hachure',
+              say: '抓住输入守恒方向再加一层兜底，就能稳稳落地！',
+            },
+            {
+              op: 'text',
+              id: `circ_f_txt_${ts}`,
+              text: '落地结论：先保主干直觉 + 再补边界防护',
+              x: Math.round(anchorX + 22),
+              y: Math.round(anchorY + 254),
+              size: 26,
+              color: 'green',
+              anchor: 'start',
+            },
+          ],
+        },
+      ];
+    }
+
     return [
       {
         type: 'step',
@@ -132,7 +236,7 @@ function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
         ops: [
           {
             op: 'line',
-            id: `circ_arr_${Date.now()}`,
+            id: `circ_arr_${ts}`,
             x1: Math.round(b.x + b.w),
             y1: Math.round(b.y + b.h / 2),
             x2: Math.round(anchorX - 16),
@@ -143,7 +247,7 @@ function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
           },
           {
             op: 'rect',
-            id: `circ_box_${Date.now()}`,
+            id: `circ_box_${ts}`,
             x: Math.round(anchorX),
             y: Math.round(anchorY),
             w: 420,
@@ -154,7 +258,7 @@ function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
           },
           {
             op: 'text',
-            id: `circ_t_${Date.now()}`,
+            id: `circ_t_${ts}`,
             text: `聚焦拆解：${req.circleSelection.summary[0].slice(0, 14)}`,
             x: Math.round(anchorX + 20),
             y: Math.round(anchorY + 56),
@@ -164,7 +268,7 @@ function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
           },
           {
             op: 'text',
-            id: `circ_d_${Date.now()}`,
+            id: `circ_d_${ts}`,
             text: '抓住变化的方向与守恒量，就能一眼看透',
             x: Math.round(anchorX + 20),
             y: Math.round(anchorY + 112),
@@ -173,6 +277,175 @@ function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
             anchor: 'start',
           },
         ],
+      },
+    ];
+  }
+
+  if (isDebate) {
+    const shortTopic = q.slice(0, 18) || '核心概念对决';
+    return [
+      {
+        type: 'step',
+        speaker: 'feynman',
+        title: '直觉派：先建生活图景',
+        say: `聊“${shortTopic}”别急着背定义！我先在左边画个直觉模型：就像给每份数据分配专属快车道，一眼就通！`,
+        ops: [
+          ...(hasExisting ? [{ op: 'erase' as const, ids: [], all: true }] : []),
+          {
+            op: 'text',
+            id: 'db_title',
+            text: `双师辩论：${shortTopic}`,
+            x: 800,
+            y: 102,
+            size: 54,
+            color: 'black',
+            anchor: 'middle',
+            say: `聊“${shortTopic}”别急着背定义！`,
+          },
+          {
+            op: 'rect',
+            id: 'db_left_box',
+            x: 130,
+            y: 220,
+            w: 540,
+            h: 220,
+            color: 'green',
+            fill: 'hachure',
+            say: '我先在左边画个直觉模型：',
+          },
+          {
+            op: 'text',
+            id: 'db_left_h',
+            text: '直觉派模型（理想路径）',
+            x: 400,
+            y: 282,
+            size: 34,
+            color: 'green',
+            anchor: 'middle',
+          },
+          {
+            op: 'text',
+            id: 'db_left_b',
+            text: '输入 -> 直接映射 -> O(1) 快速直达',
+            x: 400,
+            y: 365,
+            size: 29,
+            color: 'black',
+            anchor: 'middle',
+            say: '就像给每份数据分配专属快车道，一眼就通！',
+          },
+        ],
+      },
+      {
+        type: 'step',
+        speaker: 'critic',
+        title: '严谨派：反例挑刺边界',
+        say: '等等！你这个理想模型有个致命漏洞——如果两个输入撞在同一个槽位，或者极端负载涌入，系统直接崩溃！',
+        ops: [
+          {
+            op: 'line',
+            id: 'db_cross_arrow',
+            x1: 685,
+            y1: 330,
+            x2: 880,
+            y2: 330,
+            color: 'red',
+            arrow: 'end',
+            say: '等等！你这个理想模型有个致命漏洞——',
+          },
+          {
+            op: 'rect',
+            id: 'db_right_box',
+            x: 900,
+            y: 220,
+            w: 560,
+            h: 220,
+            color: 'blue',
+            fill: 'solid',
+            say: '如果两个输入撞在同一个槽位，或者极端负载涌入，',
+          },
+          {
+            op: 'text',
+            id: 'db_right_h',
+            text: '严谨派反例（碰撞与退化）',
+            x: 1180,
+            y: 282,
+            size: 34,
+            color: 'blue',
+            anchor: 'middle',
+          },
+          {
+            op: 'text',
+            id: 'db_right_b',
+            text: '边界冲突！最坏情况退化为 O(n)',
+            x: 1180,
+            y: 365,
+            size: 30,
+            color: 'red',
+            anchor: 'middle',
+            say: '系统直接崩溃！',
+          },
+        ],
+      },
+      {
+        type: 'step',
+        speaker: 'feynman',
+        title: '双方合拢：权衡与定论',
+        say: '挑得漂亮！所以真正的高手做法是把两边合起来：平时享受直觉快车道，同时在底层留好冲突兜底机制。',
+        ops: [
+          {
+            op: 'line',
+            id: 'db_merge_l',
+            x1: 400,
+            y1: 455,
+            x2: 720,
+            y2: 560,
+            color: 'green',
+            arrow: 'end',
+            say: '挑得漂亮！所以真正的高手做法是把两边合起来：',
+          },
+          {
+            op: 'line',
+            id: 'db_merge_r',
+            x1: 1180,
+            y1: 455,
+            x2: 880,
+            y2: 560,
+            color: 'blue',
+            arrow: 'end',
+          },
+          {
+            op: 'rect',
+            id: 'db_final_box',
+            x: 340,
+            y: 575,
+            w: 920,
+            h: 170,
+            color: 'orange',
+            fill: 'hachure',
+            say: '平时享受直觉快车道，同时在底层留好冲突兜底机制。',
+          },
+          {
+            op: 'text',
+            id: 'db_final_txt',
+            text: '共识结论：直觉主干保证效率 + 边界防护兜住最坏情况',
+            x: 800,
+            y: 672,
+            size: 33,
+            color: 'black',
+            anchor: 'middle',
+          },
+        ],
+        quiz: {
+          prompt: '刚两位老师吵完后，理解这类系统最核心的视角是什么？',
+          options: [
+            { key: 'A', label: '同时看清理想主路径与极端边界的兜底机制' },
+            { key: 'B', label: '只需要记住理想情况的平均性能就够了' },
+            { key: 'C', label: '为避免边界问题放弃所有启发式优化' },
+          ],
+          correct: 'A',
+          explanation: '直觉帮你抓住主干，边界反例帮你守住正确性，两者缺一不可。',
+        },
       },
     ];
   }
@@ -204,14 +477,164 @@ function buildMockSteps(req: StreamTutorRequest): BoardStep[] {
   ];
 }
 
+async function* streamEndpointSteps(params: {
+  endpoint: LlmEndpoint;
+  systemPrompt: string;
+  userText: string;
+  historyMessages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  imageAttachments: AttachmentPayload[];
+  signal: AbortSignal;
+  maxSteps?: number;
+}): AsyncGenerator<BoardStep> {
+  const { endpoint, systemPrompt, userText, historyMessages, imageAttachments, signal, maxSteps } = params;
+  const turnController = new AbortController();
+  const onParentAbort = () => turnController.abort();
+  if (signal.aborted) {
+    turnController.abort();
+    return;
+  }
+  signal.addEventListener('abort', onParentAbort, { once: true });
+
+  let buffer = '';
+  let emitted = 0;
+  let stoppedEarly = false;
+
+  const tryParseLine = (line: string): BoardStep | null => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('```')) return null;
+    const jsonStart = trimmed.indexOf('{');
+    const jsonEnd = trimmed.lastIndexOf('}');
+    if (jsonStart < 0 || jsonEnd <= jsonStart) return null;
+    try {
+      const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1));
+      return sanitizeBoardStep(parsed);
+    } catch {
+      return null;
+    }
+  };
+
+  async function* feedDelta(delta: string): AsyncGenerator<BoardStep> {
+    if (!delta) return;
+    buffer += delta;
+    let nlIdx: number;
+    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, nlIdx);
+      buffer = buffer.slice(nlIdx + 1);
+      const step = tryParseLine(line);
+      if (step) {
+        emitted++;
+        yield step;
+        if (maxSteps && emitted >= maxSteps) {
+          stoppedEarly = true;
+          turnController.abort();
+          return;
+        }
+      }
+    }
+  }
+
+  try {
+    if (endpoint.apiMode === 'responses') {
+      const userContent =
+        imageAttachments.length > 0
+          ? [
+              { type: 'input_text' as const, text: userText },
+              ...imageAttachments.map((img) => ({
+                type: 'input_image' as const,
+                image_url: img.dataUrl!,
+                detail: 'auto' as const,
+              })),
+            ]
+          : userText;
+
+      const input = [
+        ...historyMessages.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
+        { role: 'user' as const, content: userContent },
+      ];
+
+      const stream = await endpoint.client.responses.create(
+        {
+          model: endpoint.model,
+          instructions: systemPrompt,
+          input,
+          stream: true,
+        },
+        { signal: turnController.signal },
+      );
+      for await (const event of stream) {
+        if (turnController.signal.aborted) break;
+        if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
+          for await (const step of feedDelta(event.delta)) {
+            yield step;
+            if (stoppedEarly) break;
+          }
+          if (stoppedEarly) break;
+        }
+      }
+    } else {
+      const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] | string =
+        imageAttachments.length > 0
+          ? [
+              { type: 'text', text: userText },
+              ...imageAttachments.map((img) => ({
+                type: 'image_url' as const,
+                image_url: { url: img.dataUrl! },
+              })),
+            ]
+          : userText;
+
+      const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+        { role: 'system', content: systemPrompt },
+        ...historyMessages,
+        { role: 'user', content: userContent },
+      ];
+
+      const stream = await endpoint.client.chat.completions.create(
+        {
+          model: endpoint.model,
+          messages,
+          stream: true,
+          temperature: 0.4,
+        },
+        { signal: turnController.signal },
+      );
+      for await (const part of stream) {
+        if (turnController.signal.aborted) break;
+        const delta = part.choices[0]?.delta?.content ?? '';
+        for await (const step of feedDelta(delta)) {
+          yield step;
+          if (stoppedEarly) break;
+        }
+        if (stoppedEarly) break;
+      }
+    }
+
+    if (!stoppedEarly && (!maxSteps || emitted < maxSteps) && buffer.trim() && !signal.aborted) {
+      const step = tryParseLine(buffer);
+      if (step) yield step;
+    }
+  } catch (err) {
+    // Ignore expected AbortError caused by local maxSteps / early consumer break
+    if (!stoppedEarly && !signal.aborted && !turnController.signal.aborted) {
+      throw err;
+    }
+  } finally {
+    signal.removeEventListener('abort', onParentAbort);
+    // Actively close any still-open upstream HTTP stream if the consumer exited early
+    if (!turnController.signal.aborted) {
+      turnController.abort();
+    }
+  }
+}
+
 export async function* streamTutorSteps(
   req: StreamTutorRequest,
   signal: AbortSignal,
   okfPromptBlock = '',
 ): AsyncGenerator<GeneratedStepChunk> {
-  const client = getLlmClient();
+  const primary = getPrimaryLlmEndpoint();
 
-  if (!client) {
+  if (!primary) {
     const steps = buildMockSteps(req);
     let idx = 0;
     for (const raw of steps) {
@@ -229,129 +652,218 @@ export async function* streamTutorSteps(
     return;
   }
 
-  const model = getLlmModel();
-  const apiMode = getLlmApiMode();
   const style: TutorStyle = req.style || 'feynman';
-  const fullSystemPrompt = [BASE_SYSTEM_PROMPT, STYLE_DIRECTIVES[style], okfPromptBlock]
-    .filter(Boolean)
-    .join('\n\n');
-
-  const userText = buildUserContextText(req);
   const imageAttachments = (req.attachments ?? []).filter((a) => a.kind === 'image' && a.dataUrl);
   const historyMessages = (req.history ?? []).slice(-8).map((m) => ({
     role: m.role,
     content: m.content,
   }));
 
-  let buffer = '';
   let stepIndex = 0;
   let runningBoard: DrawOp[] = [...(req.currentBoardOps ?? [])];
 
-  const tryParseLine = (line: string): GeneratedStepChunk | null => {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('```')) return null;
-    const jsonStart = trimmed.indexOf('{');
-    const jsonEnd = trimmed.lastIndexOf('}');
-    if (jsonStart < 0 || jsonEnd <= jsonStart) return null;
-    try {
-      const parsed = JSON.parse(trimmed.slice(jsonStart, jsonEnd + 1));
-      const cleanStep = sanitizeBoardStep(parsed);
-      if (!cleanStep) return null;
-      // Run 2D anti-collision auto-layout solver before emitting to frontend
-      const resolved = resolveStepCollisions(cleanStep, runningBoard);
-      runningBoard = resolved.nextBoard;
-      return {
-        index: stepIndex++,
-        step: resolved.step,
-        glyphs: glyphService.getGlyphsForText(extractStepTextChars(resolved.step)),
-      };
-    } catch {
-      return null;
-    }
+  const finalizeStep = (
+    cleanStep: BoardStep,
+    forcedSpeaker?: SpeakerId,
+    degraded = false,
+  ): GeneratedStepChunk => {
+    const tagged: BoardStep = {
+      ...cleanStep,
+      ...(forcedSpeaker
+        ? { speaker: forcedSpeaker }
+        : style === 'debate' && !cleanStep.speaker
+          ? { speaker: stepIndex % 2 === 0 ? 'feynman' : 'critic' }
+          : {}),
+      ...(degraded ? { degraded: true } : {}),
+    };
+    const resolved = resolveStepCollisions(tagged, runningBoard);
+    runningBoard = resolved.nextBoard;
+    return {
+      index: stepIndex++,
+      step: resolved.step,
+      glyphs: glyphService.getGlyphsForText(extractStepTextChars(resolved.step)),
+    };
   };
 
-  async function* feedDelta(delta: string): AsyncGenerator<GeneratedStepChunk> {
-    if (!delta) return;
-    buffer += delta;
-    let nlIdx: number;
-    while ((nlIdx = buffer.indexOf('\n')) !== -1) {
-      const line = buffer.slice(0, nlIdx);
-      buffer = buffer.slice(nlIdx + 1);
-      const chunk = tryParseLine(line);
-      if (chunk) yield chunk;
-    }
-  }
+  // True dual-model relay debate when a dedicated DEBATE_CRITIC_* endpoint is configured
+  const critic = style === 'debate' ? getDebateCriticLlmEndpoint() : null;
+  if (style === 'debate' && critic) {
+    const isCircleFollowup = Boolean(req.circleSelection?.summary?.length);
 
-  if (apiMode === 'responses') {
-    const userContent =
-      imageAttachments.length > 0
-        ? [
-            { type: 'input_text' as const, text: userText },
-            ...imageAttachments.map((img) => ({
-              type: 'input_image' as const,
-              image_url: img.dataUrl!,
-              detail: 'auto' as const,
-            })),
-          ]
-        : userText;
+    const runDebateTurn = async (
+      endpoint: LlmEndpoint,
+      speaker: SpeakerId,
+      roleDirective: string,
+      turnUserText: string,
+      turnImages: AttachmentPayload[],
+      options?: { fallbackEndpoint?: LlmEndpoint; expectQuiz?: boolean },
+    ): Promise<GeneratedStepChunk | null> => {
+      const sysPrompt = [BASE_SYSTEM_PROMPT, roleDirective, okfPromptBlock].filter(Boolean).join('\n\n');
+      const maxSteps = options?.expectQuiz ? 4 : 1;
 
-    const input = [
-      ...historyMessages.map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content })),
-      { role: 'user' as const, content: userContent },
-    ];
+      const invoke = async (ep: LlmEndpoint): Promise<BoardStep | null> => {
+        let primaryStep: BoardStep | null = null;
+        for await (const step of streamEndpointSteps({
+          endpoint: ep,
+          systemPrompt: sysPrompt,
+          userText: turnUserText,
+          historyMessages,
+          imageAttachments: turnImages,
+          signal,
+          maxSteps,
+        })) {
+          if (!primaryStep) {
+            primaryStep = step;
+            // Exit early (triggers finally -> turnController.abort()) if quiz is not needed or already present
+            if (!options?.expectQuiz || step.quiz) break;
+          } else {
+            // Accumulate trailing steps until quiz arrives (up to maxSteps = 4) instead of dropping late quiz lines
+            const prev: BoardStep = primaryStep;
+            primaryStep = {
+              ...prev,
+              ops: [...prev.ops, ...step.ops],
+              say: prev.say || step.say,
+              ...(step.quiz && !prev.quiz ? { quiz: step.quiz } : {}),
+            };
+            if (primaryStep.quiz) break;
+          }
+        }
+        return primaryStep;
+      };
 
-    const stream = await client.responses.create(
-      {
-        model,
-        instructions: fullSystemPrompt,
-        input,
-        stream: true,
-      },
-      { signal },
-    );
-    for await (const event of stream) {
-      if (signal.aborted) return;
-      if (event.type === 'response.output_text.delta' && typeof event.delta === 'string') {
-        yield* feedDelta(event.delta);
+      let step: BoardStep | null = null;
+      let degraded = false;
+      try {
+        step = await invoke(endpoint);
+      } catch (err) {
+        if (signal.aborted || !options?.fallbackEndpoint) throw err;
+        console.warn(
+          `[debate] ${speaker} endpoint (${endpoint.model}) failed, falling back to ${options.fallbackEndpoint.model}:`,
+          err,
+        );
+        degraded = true;
+        step = await invoke(options.fallbackEndpoint);
       }
-    }
-  } else {
-    const userContent: OpenAI.Chat.Completions.ChatCompletionContentPart[] | string =
-      imageAttachments.length > 0
-        ? [
-            { type: 'text', text: userText },
-            ...imageAttachments.map((img) => ({
-              type: 'image_url' as const,
-              image_url: { url: img.dataUrl! },
-            })),
-          ]
-        : userText;
+      if (!step || signal.aborted) return null;
+      return finalizeStep(step, speaker, degraded);
+    };
 
-    const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-      { role: 'system', content: fullSystemPrompt },
-      ...historyMessages,
-      { role: 'user', content: userContent },
-    ];
-
-    const stream = await client.chat.completions.create(
-      {
-        model,
-        messages,
-        stream: true,
-        temperature: 0.4,
-      },
-      { signal },
-    );
-    for await (const part of stream) {
+    // Circle-to-Ask debate arc: Critic pinpoints blind spot / boundary first -> Feynman resolves intuitively so it lands cleanly
+    if (isCircleFollowup) {
+      const circleCriticChunk = await runDebateTurn(
+        critic,
+        'critic',
+        `【双师圈选追问 · 第1回合：严谨派排雷】
+- 你是右声道严谨派评审，请先精准指出用户圈选内容中最容易混淆的前提、隐含条件或边界坑点。
+- 严格只输出 1 行单行 BoardStep JSON，且设置 "speaker": "critic"，禁止清屏（严禁 erase all），保留现有板书！
+- 请用群青("blue")与朱砂("red")从用户圈选区拉出引线，在附近空白处点出关键边界或反例，下一回合交由直觉派主讲把结论讲透落地，暂不附带 quiz。`,
+        buildUserContextText(req),
+        imageAttachments,
+        { fallbackEndpoint: primary },
+      );
+      if (circleCriticChunk) yield circleCriticChunk;
       if (signal.aborted) return;
-      const delta = part.choices[0]?.delta?.content ?? '';
-      yield* feedDelta(delta);
+
+      const circleResolveContext = [
+        summarizeBoard(runningBoard),
+        `学生圈选追问：${req.prompt}`,
+        circleCriticChunk ? `刚才严谨派评审针对圈选区指出了：「${circleCriticChunk.step.say}」` : '',
+        '现在请你承接严谨派指出的难点，用直觉类比把圈选区域彻底拆透，并给出清晰落地结论收尾！',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const circleLeadChunk = await runDebateTurn(
+        primary,
+        'feynman',
+        `【双师圈选追问 · 第2回合：直觉派落地收尾】
+- 你是左声道直觉派主讲，请直接回应刚才严谨派指出的边界坑点，用一句大白话直觉与清晰板书收拢结论，让学生彻底看懂并落地。
+- 严格只输出 1 行单行 BoardStep JSON，且设置 "speaker": "feynman"，禁止清屏（严禁 erase all），用松绿("green")与赭橙("orange")在附近空白区补全通俗拆解与最终结论。`,
+        circleResolveContext,
+        [],
+      );
+      if (circleLeadChunk) yield circleLeadChunk;
+      return;
     }
+
+    // Full topic debate arc: Turn 1 (Feynman intuition) -> Turn 2 (Critic challenge) -> Turn 3 (Feynman consensus + quiz)
+    const leadChunk = await runDebateTurn(
+      primary,
+      'feynman',
+      `【双师接力辩论 · 第1回合：直觉派主讲】
+- 你是左声道直觉派主讲，搭档严谨派评审将在下一回合上台挑刺。
+- 严格只输出 1 行单行 BoardStep JSON，且设置 "speaker": "feynman"，禁止输出第 2 行，暂不附带 quiz。
+- 请把顶部标题写在 (800, 102)，并在白板左侧（x: 100~740）用松绿("green")与炭黑("black")画出生活类比与直觉主干图景，把右侧（x: 820~1480）留白给搭档挑刺！`,
+      buildUserContextText(req),
+      imageAttachments,
+    );
+    if (leadChunk) yield leadChunk;
+    if (signal.aborted) return;
+
+    // Turn 2: Dedicated Critic challenges & draws right-side counterexample/boundary
+    const criticContext = [
+      summarizeBoard(runningBoard),
+      `学生原始提问：${req.prompt}`,
+      leadChunk ? `刚才直觉派主讲在白板上讲了：「${leadChunk.step.say}」` : '',
+      '现在轮到你上台！请直接针对上面主讲刚画的板书和观点进行犀利挑刺或补全边界反例。',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const criticChunk = await runDebateTurn(
+      critic,
+      'critic',
+      `【双师接力辩论 · 第2回合：严谨派评审】
+- 你是右声道严谨派评审，负责给左侧直觉派主讲的观点挑刺、举反例、补边界条件或关键数学/工程约束。
+- 严格只输出 1 行单行 BoardStep JSON，且设置 "speaker": "critic"，禁止清屏（严禁 erase all），保留主讲已画内容！
+- 请用群青("blue")与朱砂("red")从左侧主讲元素拉出箭头到右侧空白区（x: 840~1480）写出反例、失效场景或边界公式，口语要有真实对话交锋感（如“等等！你漏掉了一个致命边界…”）。
+- 暂不附带 quiz，留给下一回合双方合拢共识后出题。`,
+      criticContext,
+      [],
+      { fallbackEndpoint: primary },
+    );
+    if (criticChunk) yield criticChunk;
+    if (signal.aborted) return;
+
+    // Turn 3: Primary Lead synthesizes consensus & asks live quiz
+    const synthContext = [
+      summarizeBoard(runningBoard),
+      `学生原始提问：${req.prompt}`,
+      leadChunk ? `第1回合你的直觉讲解：「${leadChunk.step.say}」` : '',
+      criticChunk ? `第2回合严谨派评审刚挑刺说：「${criticChunk.step.say}」` : '',
+      '现在请你回应严谨派的挑刺，在白板下方空白区（y: 540~810）合拢双方共识并出一道随堂小测 quiz！',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const synthChunk = await runDebateTurn(
+      primary,
+      'feynman',
+      `【双师接力辩论 · 第3回合：共识收官】
+- 严格只输出 1 行单行 BoardStep JSON，且设置 "speaker": "feynman"，禁止清屏（严禁 erase all）。
+- 请大方回应刚才严谨派的挑刺，用松绿("green")和赭橙("orange")在白板下方空白区画出“直觉主干 + 边界兜底”的共识结论框，并务必附带 1 道高辨识度随堂小测 "quiz"。`,
+      synthContext,
+      [],
+      { expectQuiz: true },
+    );
+    if (synthChunk) yield synthChunk;
+    return;
   }
 
-  if (buffer.trim() && !signal.aborted) {
-    const chunk = tryParseLine(buffer);
-    if (chunk) yield chunk;
+  // Standard single-endpoint streaming (including fallback single-model debate when critic env is unset)
+  const fullSystemPrompt = [BASE_SYSTEM_PROMPT, STYLE_DIRECTIVES[style], okfPromptBlock]
+    .filter(Boolean)
+    .join('\n\n');
+
+  for await (const cleanStep of streamEndpointSteps({
+    endpoint: primary,
+    systemPrompt: fullSystemPrompt,
+    userText: buildUserContextText(req),
+    historyMessages,
+    imageAttachments,
+    signal,
+  })) {
+    yield finalizeStep(cleanStep);
   }
 }
 

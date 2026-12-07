@@ -1,6 +1,6 @@
-import { memo, useCallback, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { motion, useMotionValue, useMotionValueEvent, useSpring, type MotionValue } from 'framer-motion';
-import type { DrawOp } from '@whiteboard/shared';
+import { getSpeakerProfile, type DrawOp, type SpeakerId, type SpeakerProfile } from '@whiteboard/shared';
 import { getOpBox, mergeBoxes, sampleOpPen } from '../engine/geometry';
 import { INK_VAR } from '../engine/rough';
 import type { ScheduledOp } from '../engine/scheduler';
@@ -83,14 +83,55 @@ function StudioEraser() {
   );
 }
 
+function SpeakerStylusTag({
+  profile,
+  standby = false,
+}: {
+  profile: SpeakerProfile;
+  standby?: boolean;
+}) {
+  const accent = INK_VAR[profile.color];
+  const label = standby ? `${profile.shortName} · 待命` : `${profile.shortName} · ${profile.channelTag}`;
+  const width = Math.max(114, Math.round(label.length * 10.5 + 34));
+  return (
+    <g transform={standby ? `translate(${-Math.round(width / 2)}, -205)` : 'translate(34, -182)'}>
+      <rect
+        x={0}
+        y={-18}
+        width={width}
+        height={32}
+        rx={16}
+        fill={standby ? 'rgba(250, 248, 243, 0.88)' : 'rgba(250, 248, 243, 0.96)'}
+        stroke={accent}
+        strokeWidth={standby ? 1.4 : 2}
+      />
+      <circle cx={15} cy={-2} r={5} fill={accent} />
+      <text
+        x={27}
+        y={3}
+        fontSize={14}
+        fontWeight={700}
+        fill="#2a2724"
+        style={{ fontFamily: 'system-ui, -apple-system, sans-serif' }}
+      >
+        {label}
+      </text>
+    </g>
+  );
+}
+
 export const PenAndEraser = memo(function PenAndEraser({
   clock,
   ops,
   onBoard,
+  stepSpeaker,
+  debateSpeakers = [],
 }: {
   clock: MotionValue<number>;
   ops: ScheduledOp[];
   onBoard: DrawOp[];
+  stepSpeaker?: SpeakerId;
+  debateSpeakers?: SpeakerId[];
 }) {
   const measurePathRef = useRef<SVGPathElement | null>(null);
   const rawX = useMotionValue(0);
@@ -103,6 +144,13 @@ export const PenAndEraser = memo(function PenAndEraser({
   const penOpacity = useSpring(rawPenOpacity, FADE_SPRING);
   const eraserOpacity = useSpring(rawEraserOpacity, FADE_SPRING);
   const activeColor = useMotionValue(INK_VAR.black);
+  const [activeSpeakerId, setActiveSpeakerId] = useState<SpeakerId | undefined>(stepSpeaker);
+  const activeSpeakerRef = useRef<SpeakerId | undefined>(stepSpeaker);
+
+  useEffect(() => {
+    activeSpeakerRef.current = stepSpeaker;
+    setActiveSpeakerId(stepSpeaker);
+  }, [stepSpeaker]);
 
   const samplePath = useCallback((d: string, t: number) => {
     const el = measurePathRef.current;
@@ -131,6 +179,12 @@ export const PenAndEraser = memo(function PenAndEraser({
       }
       rawPenOpacity.set(stillHovering ? 1 : 0);
       return;
+    }
+
+    const nextSpeaker = active.op.speaker ?? stepSpeaker;
+    if (nextSpeaker !== activeSpeakerRef.current) {
+      activeSpeakerRef.current = nextSpeaker;
+      setActiveSpeakerId(nextSpeaker);
     }
 
     const progress = (t - active.start) / Math.max(1, active.duration);
@@ -164,12 +218,39 @@ export const PenAndEraser = memo(function PenAndEraser({
     rawEraserOpacity.set(0);
   });
 
+  const currentProfile = getSpeakerProfile(activeSpeakerId ?? stepSpeaker);
+  const standbyProfiles = debateSpeakers
+    .filter((id) => id !== (activeSpeakerId ?? stepSpeaker))
+    .map((id) => getSpeakerProfile(id))
+    .filter((p): p is SpeakerProfile => Boolean(p));
+
   return (
     <g pointerEvents="none" data-capture-skip="">
       <path ref={measurePathRef} d="M0 0" fill="none" stroke="none" />
 
+      {/* Standby co-teacher styluses docked at board edges during multi-agent debate */}
+      {standbyProfiles.map((profile) => (
+        <motion.g
+          key={`standby_${profile.id}`}
+          initial={{ opacity: 0, x: profile.dock.x, y: profile.dock.y }}
+          animate={{
+            opacity: 0.58,
+            x: profile.dock.x,
+            y: [profile.dock.y, profile.dock.y - 7, profile.dock.y],
+          }}
+          transition={{
+            opacity: { duration: 0.35 },
+            y: { duration: 2.8, repeat: Infinity, ease: 'easeInOut' },
+          }}
+        >
+          <StudioStylus color={INK_VAR[profile.color]} />
+          <SpeakerStylusTag profile={profile} standby />
+        </motion.g>
+      ))}
+
       <motion.g style={{ x, y, opacity: penOpacity }}>
         <StudioStylus color={activeColor} />
+        {currentProfile && <SpeakerStylusTag profile={currentProfile} />}
       </motion.g>
 
       <motion.g style={{ x, y, opacity: eraserOpacity }}>

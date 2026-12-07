@@ -1,6 +1,8 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { animate, AnimatePresence, motion, useMotionValue, useMotionValueEvent, type MotionValue } from 'framer-motion';
+import { getSpeakerProfile, type SpeakerId } from '@whiteboard/shared';
 import { findHeardWordIndex, type CaptionWord } from '../engine/caption';
+import { INK_VAR } from '../engine/rough';
 import type { ScheduledClause } from '../engine/scheduler';
 
 const EASE_OUT: [number, number, number, number] = [0.16, 1, 0.3, 1];
@@ -69,9 +71,13 @@ function CaptionLine({ words, heard }: { words: CaptionWord[]; heard: number }) 
 export const CaptionBar = memo(function CaptionBar({
   clock,
   clauses,
+  speaker,
+  degraded = false,
 }: {
   clock: MotionValue<number>;
   clauses: ScheduledClause[];
+  speaker?: SpeakerId;
+  degraded?: boolean;
 }) {
   const [pos, setPos] = useState(() => resolveActiveCaption(clauses, clock.get()));
 
@@ -83,9 +89,26 @@ export const CaptionBar = memo(function CaptionBar({
   });
 
   const activeClause = clauses[pos.clause];
+  const profile = getSpeakerProfile(speaker);
 
   return (
     <div className="wb-caption" aria-live="polite">
+      {profile && (
+        <span
+          className={`wb-speaker-badge${degraded ? ' is-degraded' : ''}`}
+          style={{ borderColor: INK_VAR[profile.color] }}
+          title={
+            degraded
+              ? `${profile.name}（独立评审模型暂时不可用，本步已自动由主讲模型降级接力）`
+              : `${profile.name}（${profile.role} · ${profile.channelTag}声道）`
+          }
+        >
+          <i className="wb-speaker-dot" style={{ background: INK_VAR[profile.color] }} />
+          <span>{profile.shortName}</span>
+          <em className="wb-speaker-ch">{profile.channelTag}</em>
+          {degraded && <em className="wb-speaker-degraded">降级</em>}
+        </span>
+      )}
       <AnimatePresence mode="wait" initial={false}>
         {activeClause?.say && <CaptionLine key={pos.clause} words={activeClause.words} heard={pos.word} />}
       </AnimatePresence>
